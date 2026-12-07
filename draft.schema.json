@@ -1,0 +1,121 @@
+{
+  "type": "object",
+  "properties": {
+    "created_at": {
+      "type": "string"
+    },
+    "scenario_id": {
+      "type": "string"
+    },
+    "sample_role": {
+      "type": "string"
+    },
+    "repo_path": {
+      "type": "string"
+    },
+    "source_sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "origin_repo_git_commit": {
+      "type": "string"
+    },
+    "source_run_timestamp": {
+      "type": "string"
+    },
+    "human_reason": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "replay_command": {
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "hitl_regression_draft_v1"
+    },
+    "draft_status": {
+      "const": "draft_pending_promotion"
+    },
+    "fault_mode": {
+      "enum": [
+        "none",
+        "b2_miss_positive",
+        "b2a_false_reject",
+        "neg_false_positive"
+      ]
+    },
+    "expected": {
+      "type": "object",
+      "required": [
+        "should_hit",
+        "expected_rule_id",
+        "expected_line"
+      ],
+      "properties": {
+        "should_hit": {
+          "type": "boolean"
+        },
+        "expected_rule_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expected_line": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "expected_fingerprint_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "business_expectation": {
+          "type": "string"
+        }
+      }
+    },
+    "human_verdict": {
+      "enum": [
+        "通过",
+        "不通过",
+        "证据不足"
+      ]
+    },
+    "first_divergence_stage": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "failed_assertion_ids": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": [
+    "created_at",
+    "scenario_id",
+    "sample_role",
+    "repo_path",
+    "source_sha256",
+    "origin_repo_git_commit",
+    "source_run_timestamp",
+    "human_reason",
+    "replay_command",
+    "schema_version",
+    "draft_status",
+    "fault_mode",
+    "expected",
+    "human_verdict",
+    "first_divergence_stage",
+    "failed_assertion_ids"
+  ],
+  "additionalProperties": false
+}

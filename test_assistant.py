@@ -137,9 +137,9 @@ def diagnose_run_record(record: Dict[str, Any]) -> Dict[str, Any]:
             f"正例在 B2A_ADVERSARIAL 阶段发生误判（裁决={verdicts}，final_status={final.get('status')}），"
             "B2 已命中目标但 B2A 未维持 CONFIRMED 高危阻断。"
         )
-    elif (not should_hit) and b2a.get("triggered", False) and len(final.get("findings", [])) > 0:
-        stage = "B2A_ADVERSARIAL"
-        summary = "负例误报候选进入 B2A_ADVERSARIAL 后未被推翻，最终报告仍残留误报 Finding。"
+    elif (not should_hit) and b2.get("raw_target_candidates"):
+        stage = "B2_SCREENING"
+        summary = "负例在 B2 产生了目标候选，后续处置见反证与锁四记录。"
     elif not b4.get("is_passed", False):
         stage = "B4_GATE"
         summary = f"B4_GATE 关闸异常未通过（failed_items={b4.get('failed_items')}）。"
@@ -179,24 +179,12 @@ def create_regression_draft(
 
     meta = run_result.get("metadata", {})
     diagnosis = diagnose_run_record(target)
-    fault_mode = meta.get("fault_mode", "none")
-
+    from draft_contract import draft_template
     draft = {
-        "schema_version": "hitl_regression_draft_v1",
-        "draft_status": "draft_pending_promotion",
+        **draft_template(meta, target, diagnosis),
         "created_at": datetime.datetime.now().astimezone().isoformat(),
-        "scenario_id": scenario_id,
-        "sample_role": target.get("sample_role"),
-        "repo_path": target.get("repo_path"),
-        "source_sha256": target.get("source_sha256"),
-        "fault_mode": fault_mode,
-        "origin_repo_git_commit": meta.get("origin_repo_git_commit"),
-        "source_run_timestamp": meta.get("timestamp"),
-        "expected": target.get("expected"),
         "human_verdict": verdict,
         "human_reason": clean_reason,
-        "first_divergence_stage": diagnosis.get("first_divergence_stage"),
-        "failed_assertion_ids": diagnosis.get("failed_assertion_ids", []),
         "replay_command": (
             f'"{DEFAULT_REPO_ROOT / ".venv" / "Scripts" / "python.exe"}" '
             f'"{Path(__file__).resolve().parent / "pilot_runner.py"}" --draft "{output_path}"'

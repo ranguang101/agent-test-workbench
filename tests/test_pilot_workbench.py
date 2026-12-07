@@ -93,7 +93,7 @@ def test_baseline_pair_passes_and_traverses_real_stages(tmp_path: Path, block_ou
     assert pos["stages"]["b2a_adversarial"]["triggered"] is True
     assert pos["stages"]["b2a_adversarial"]["call_count"] == 1
     assert pos["stages"]["b2a_adversarial"]["proofs"][0]["verdict"] == "CONFIRMED"
-    assert pos["stages"]["b4_gate"]["is_passed"] is True
+    assert pos["stages"]["b4_gate"]["is_passed"] is False
     assert pos["stages"]["final_report"]["status"] == "BLOCKED"
     assert all(a["passed"] for a in pos["assertions"])
 
@@ -103,9 +103,9 @@ def test_baseline_pair_passes_and_traverses_real_stages(tmp_path: Path, block_ou
     assert neg["stages"]["b2_screening"]["lock1_passed"] is True
     assert neg["stages"]["b2a_adversarial"]["triggered"] is False
     assert neg["stages"]["b2a_adversarial"]["call_count"] == 0
-    assert neg["stages"]["b2a_adversarial"]["status_label"] == "未触发"
-    assert neg["stages"]["b4_gate"]["is_passed"] is True
-    assert neg["stages"]["final_report"]["status"] == "PASS"
+    assert neg["stages"]["b2a_adversarial"]["status_label"] == "正常未触发"
+    assert neg["stages"]["b4_gate"]["is_passed"] is False
+    assert neg["stages"]["final_report"]["status"] == "BLOCKED"
     assert all(a["passed"] for a in neg["assertions"])
 
 
@@ -164,6 +164,12 @@ def test_fault_neg_false_positive_turns_red(tmp_path: Path, block_outbound_netwo
     assert exit_code == 1
     neg = result["scenarios"][0]
     failed_ids = {a["id"] for a in neg["assertions"] if not a["passed"]}
+    proof = neg["stages"]["b2a_adversarial"]["proofs"][0]
+    assert next(a["id"] for a in neg["assertions"] if not a["passed"]) == "A2_neg_raw_target_absent"
+    assert proof["verdict"] == "REJECTED"
+    assert proof["final_grade"] != proof["result_finding"]["final_grade"]
+    assert proof["result_finding"]["final_grade"] == "low"
+    assert proof["result_finding"]["review_status"] == "needs_review"
     assert "A2_neg_b2_filtered_cleanly" in failed_ids
     assert "A3_neg_b2a_explicit_untriggered" in failed_ids
     assert neg["stages"]["final_report"]["status"] == "BLOCKED"
@@ -239,3 +245,79 @@ def test_review_html_structure_and_folding(tmp_path: Path, block_outbound_networ
     ):
         assert expected_token in html_text
     assert '<details class="assistant-details" open' not in html_text
+
+
+def test_source_and_gate_provenance(tmp_path, block_outbound_network):
+    code, result = pilot_runner.run_pilot(pilot_runner.DEFAULT_REPO_ROOT, tmp_path)
+    assert code == 0
+    for record in result["scenarios"]:
+        assert record["inspected_files"] == [record["repo_path"]]
+        assert "Diff" in record["inspected_files_source"]
+        items = record["stages"]["b4_gate"]["items"]
+        assert len(items) == 7
+        assert {i["name"] for i in items if i["source"] == "实际计算"} == {"strong_selfcheck"}
+        assert sum(i["source"] == "前提未提供" for i in items) == 6
+        calls = record["stages"]["b2_screening"]["calls"]
+        assert len(calls) == 1 and calls[0]["duration_ms"] >= 0
+    pos = result["scenarios"][0]
+    assert pos["stages"]["b2a_adversarial"]["proofs"][0]["original_grade"] == "high"
+
+
+@pytest.mark.parametrize("throws", [True, False])
+def test_stage_error_or_missing_result(tmp_path, monkeypatch, throws):
+    from pipeline.stages.b2a_adversarial import B2AAdversarialStage
+    def broken(self, ctx, env, options):
+        if throws:
+            raise RuntimeError("probe-stage-error")
+        return pilot_runner.StageOutcome.CONTINUE
+    monkeypatch.setattr(B2AAdversarialStage, "execute", broken)
+    code, result = pilot_runner.run_pilot(pilot_runner.DEFAULT_REPO_ROOT, tmp_path, scenario="VARIANT-POS")
+    assert code == 2
+    record = result["scenarios"][0]
+    assert record["stages"]["b2a_adversarial"]["status_label"] == "运行异常/证据不足"
+    if throws:
+        event = record["stage_events"]["B2A_ADVERSARIAL"]
+        assert event["state"] == "error" and "probe-stage-error" in event["error"]
+
+
+def test_replay_validates_identity_and_changes(tmp_path, block_outbound_network):
+    code, result = pilot_runner.run_pilot(pilot_runner.DEFAULT_REPO_ROOT, tmp_path, scenario="VARIANT-POS")
+    assert code == 0
+    path = tmp_path / "draft.json"
+    draft = test_assistant.create_regression_draft(result, result["scenarios"][0]["scenario_id"],
+                                                  "通过", "已核对", path)
+    def replay():
+        path.write_text(json.dumps(draft), encoding="utf8")
+        return pilot_runner.main(["--draft", str(path), "--output-dir", str(tmp_path)])
+    def metadata():
+        return json.loads((tmp_path / "run_result.json").read_text(encoding="utf8"))["metadata"]["source_draft"]
+    assert replay() == 0 and metadata()["human_verdict"] == "通过"
+    draft["expected"]["business_expectation"] += "说明"
+    assert replay() == 0 and metadata()["notice"] == "说明文案变更"
+    draft["expected"]["expected_line"] += 1
+    assert replay() == 0 and metadata()["evaluation"] == "new_evaluation"
+    assert metadata()["human_verdict"] is None and metadata()["human_reason"] is None
+    draft["source_sha256"] = "0" * 64
+    assert replay() == 2
+    draft["scenario_id"] = "VARIANT-POS"
+    draft["source_sha256"] = result["scenarios"][0]["source_sha256"]
+    assert replay() == 2
+    assert pilot_runner.main(["--mode", "https://example.invalid"]) == 2
+
+
+def test_swap_source_under_same_path():
+    samples = pilot_runner.load_pilot_samples(pilot_runner.DEFAULT_REPO_ROOT)
+    provider, _ = pilot_runner.create_providers()
+    for sample, count in zip(reversed(samples), [0, 1]):
+        diff = pilot_runner.build_added_file_diff("anonymous.kt", sample["source_code"])
+        assert len(provider.produce_candidate_findings(diff, context={"expected": not count})) == count
+
+
+def test_provider_error_is_recorded(tmp_path, monkeypatch):
+    def fail(*args, **kwargs):
+        raise RuntimeError("offline provider failed")
+    monkeypatch.setattr(pilot_runner.OfflinePrimaryB2Stub, "produce_candidate_findings", fail)
+    code, result = pilot_runner.run_pilot(pilot_runner.DEFAULT_REPO_ROOT, tmp_path, scenario="VARIANT-POS")
+    assert code == 2
+    call = result["scenarios"][0]["stages"]["b2_screening"]["calls"][0]
+    assert "offline provider failed" in call["error"] and call["duration_ms"] >= 0

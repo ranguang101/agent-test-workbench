@@ -9,6 +9,8 @@
 """
 from __future__ import annotations
 
+from copy import deepcopy
+from time import perf_counter
 import argparse
 import datetime
 import hashlib
@@ -32,7 +34,6 @@ if str(PILOT_DIR) not in sys.path:
 from adapters.diff_provider import SyntheticDiffProvider
 from adapters.llm_client import LLMProvider
 from adapters.source_inspector import LocalSourceInspector
-from core.logging import get_logger
 from core.models import (
     EvidenceGrade,
     EvidenceRef,
@@ -43,8 +44,8 @@ from core.models import (
     SeverityGrade,
     StabilityFinding,
 )
-from pipeline.contracts import PipelineContext, RunOptions, StageOutcome
-from pipeline.orchestrator import PipelineReport, StabilityPipelineOrchestrator
+from pipeline.contracts import StageOutcome
+from pipeline.orchestrator import StabilityPipelineOrchestrator
 
 from review_builder import build_review_html
 from test_assistant import diagnose_run_record, generate_pre_run_hints
@@ -62,7 +63,7 @@ BUSINESS_EXPECTATIONS: Dict[str, str] = {
     ),
     "OSS-ANDROIDX-SHARED-TRANSITION-001-GUARDED-NEG": (
         "代码上下文第 35~41 行存在支配性早退保护：当 activeTransitionInfos 全部 transition 为 null 且 "
-        "soloSharedTransition == null 时直接 return；业务预期应被过滤（0 缺陷），B2A 未触发，最终状态 PASS。"
+        "soloSharedTransition == null 时直接 return；业务预期应被过滤（0 缺陷），B2A 未触发，发布门禁因外部前提缺失而 BLOCKED。"
     ),
 }
 
@@ -326,7 +327,7 @@ class OfflineAdversaryB2AStub(LLMProvider):
             return StabilityFinding(**f_dict)
 
         info = _analyze_nullable_transition_guard(diff_text)
-        if info["has_dominating_guard"] and self.fault != "neg_false_positive":
+        if info["has_dominating_guard"]:
             f_dict = finding.model_dump()
             f_dict["evidence_grade"] = EvidenceGrade.D
             f_dict["impact_level"] = ImpactLevel.UNKNOWN
@@ -364,17 +365,8 @@ class RecordingLLMProvider(LLMProvider):
         patchset: str = "1",
         context: Optional[Dict[str, Any]] = None,
     ) -> List[StabilityFinding]:
-        res = self.inner.produce_candidate_findings(
-            diff_text=diff_text, change_id=change_id, patchset=patchset, context=context
-        )
-        self.produce_calls.append(
-            {
-                "change_id": change_id,
-                "returned_count": len(res),
-                "rule_ids": [f.rule_id for f in res],
-            }
-        )
-        return res
+        return self._record(self.produce_calls, self.inner.produce_candidate_findings,
+                            diff_text=diff_text, change_id=change_id, patchset=patchset, context=context)
 
     def counter_verify_finding(
         self,
@@ -382,59 +374,60 @@ class RecordingLLMProvider(LLMProvider):
         diff_text: str,
         context: Optional[Dict[str, Any]] = None,
     ) -> StabilityFinding:
-        res = self.inner.counter_verify_finding(
-            finding=finding, diff_text=diff_text, context=context
-        )
-        self.counter_calls.append(
-            {
-                "rule_id": finding.rule_id,
-                "returned_status": res.review_status.value,
-                "returned_final_grade": (res.final_grade or res.initial_grade).value,
-            }
-        )
-        return res
+        return self._record(self.counter_calls, self.inner.counter_verify_finding,
+                            finding=finding, diff_text=diff_text, context=context)
+
+    def _record(self, calls, function, **kwargs):
+        event = {"model_identity": self.get_model_identity()}
+        calls.append(event)
+        started = perf_counter()
+        try:
+            return function(**kwargs)
+        except Exception as exc:
+            event["error"] = f"{type(exc).__name__}: {exc}"
+            raise
+        finally:
+            event["duration_ms"] = (perf_counter() - started) * 1000
 
 
-class ObservingOrchestrator(StabilityPipelineOrchestrator):
-    """原样按顺序执行原仓 8 阶段，仅观测实际经过的阶段名与上下文快照"""
+STAGE_FIELDS = {"B1_5_TRIAGE": "triage", "B2_SCREENING": "b2",
+                "B2A_ADVERSARIAL": "b2a", "B4_GATE": "gate"}
 
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
-        self.last_ctx: Optional[PipelineContext] = None
-        self.last_executed_stages: List[str] = []
 
-    def run(
-        self,
-        change_id: str,
-        patchset: str,
-        feedback_db: Optional[Dict[str, Any]] = None,
-        archive_context: Optional[Dict[str, Any]] = None,
-        context: Optional[Dict[str, Any]] = None,
-        enforce_b4_gate: bool = True,
-        raise_on_gate_blocked: bool = False,
-    ) -> PipelineReport:
-        ctx = PipelineContext(change_id=change_id, patchset=patchset)
-        options = RunOptions(
-            feedback_db=feedback_db,
-            archive_context=archive_context,
-            context=context,
-            enforce_b4_gate=enforce_b4_gate,
-            raise_on_gate_blocked=raise_on_gate_blocked,
-        )
-        self.last_executed_stages = []
-        log = get_logger(change_id, patchset)
-        log.info(f"[Pilot] 启动稳定性推演观测运行 [Change {change_id} ps={patchset}]")
-        for stage in self.stages:
-            self.last_executed_stages.append(stage.stage_id.value)
-            outcome = stage.execute(ctx, self.env, options)
+class StageObserver:
+    def __init__(self, stage, events, snapshots):
+        self.stage = stage
+        self.stage_id = stage.stage_id
+        self.events = events
+        self.snapshots = snapshots
+
+    def execute(self, ctx, env, options):
+        name = self.stage_id.value
+        event = self.events[name] = {"state": "started"}
+        try:
+            outcome = self.stage.execute(ctx, env, options)
+            if name == "B1_INGESTION":
+                options.context["inspected_files"][:] = ctx.changed_files
+            field = STAGE_FIELDS.get(name)
+            if field:
+                self.snapshots[field] = deepcopy(getattr(ctx, field))
+            event["state"] = "completed"
+            if field == "b2a" and not ctx.b2a and ctx.b2 and not ctx.b2.verified_findings:
+                event.update(state="not_triggered", reason="无验证候选")
             if outcome == StageOutcome.HALT:
-                if ctx.termination is None:
-                    raise RuntimeError(
-                        f"阶段 {stage.stage_id.value} 返回 HALT 但未设置 ctx.termination 信号"
-                    )
-                break
-        self.last_ctx = ctx
-        return self._build_report(ctx, options)
+                event["termination"] = ctx.termination.value
+            return outcome
+        except Exception as exc:
+            event.update(state="error", error=f"{type(exc).__name__}: {exc}")
+            raise
+
+
+def create_providers(mode="offline", fault="none"):
+    if mode != "offline" or fault not in VALID_FAULTS:
+        raise ValueError("仅授权离线模式与已登记故障开关")
+    primary = fault if fault in ("b2_miss_positive", "neg_false_positive") else "none"
+    adversary = fault if fault == "b2a_false_reject" else "none"
+    return RecordingLLMProvider(OfflinePrimaryB2Stub(primary)), RecordingLLMProvider(OfflineAdversaryB2AStub(adversary))
 
 
 def _serialize_finding(f: StabilityFinding) -> Dict[str, Any]:
@@ -498,16 +491,20 @@ def evaluate_assertions(record: Dict[str, Any]) -> List[Dict[str, Any]]:
             }
         )
 
-        confirmed_target = any(
-            p.get("rule_id") == exp_rule and p.get("verdict") == "CONFIRMED"
-            for p in b2a.get("proofs", [])
-        )
+        target_proofs = [
+            p for p in b2a.get("proofs", []) if p.get("rule_id") == exp_rule and
+            any(r["line"] == exp_line and r["file"] == record["repo_path"]
+                for r in (p.get("result_finding") or {}).get("evidence_refs", []))
+        ]
+        rejected_target = any(p["verdict"] == "REJECTED" for p in target_proofs)
+        confirmed_target = len(target_proofs) == 1 and target_proofs[0]["verdict"] == "CONFIRMED"
         b2a_ok = bool(b2a.get("triggered")) and b2a.get("call_count", 0) >= 1 and confirmed_target
         assertions.append(
             {
                 "id": "A3_pos_b2a_confirmed",
                 "name": "正例进入 B2A 并维持 CONFIRMED（防错误洗白）",
                 "passed": b2a_ok,
+                "target_rejected": rejected_target,
                 "detail": (
                     f"triggered={b2a.get('triggered')}, calls={b2a.get('call_count')}, "
                     f"proofs={[{'rule': p.get('rule_id'), 'verdict': p.get('verdict'), 'final': p.get('final_grade')} for p in b2a.get('proofs', [])]}"
@@ -517,21 +514,29 @@ def evaluate_assertions(record: Dict[str, Any]) -> List[Dict[str, Any]]:
 
         final_has_high = any(
             f.get("rule_id") == exp_rule
+            and any(r["file"] == record["repo_path"] and r["line"] == exp_line for r in f["evidence_refs"])
             and (f.get("final_grade") or f.get("initial_grade")) == "high"
             for f in final.get("findings", [])
         )
-        b4_ok = bool(b4.get("is_passed")) and final.get("status") == "BLOCKED" and final_has_high
+        b4_ok = (b4.get("is_passed") is False) and final.get("status") == "BLOCKED" and final_has_high
         assertions.append(
             {
                 "id": "A4_b4_and_final_consistent",
-                "name": "B4 关闸通过且最终报告保持高危 BLOCKED",
+                "name": "B4 外部前提缺失且最终报告保持高危 BLOCKED",
                 "passed": b4_ok,
                 "detail": f"b4_passed={b4.get('is_passed')}, final_status={final.get('status')}, final_findings={len(final.get('findings', []))}",
             }
         )
     else:
+        assertions.append({
+            "id": "A2_neg_raw_target_absent",
+            "name": "负例 B2 原始结果没有目标 CR-1 候选",
+            "passed": entered_b2 and not b2["raw_target_candidates"],
+            "detail": f"匹配规则与源码位置的原始候选数={len(b2['raw_target_candidates'])}",
+        })
         filtered_clean = (
-            b2.get("raw_count", -1) == 0
+            not b2["raw_target_candidates"]
+            and b2.get("raw_count", -1) == 0
             and b2.get("verified_count", -1) == 0
             and b2.get("insufficient_count", -1) == 0
             and bool(b2.get("lock1_passed"))
@@ -546,7 +551,7 @@ def evaluate_assertions(record: Dict[str, Any]) -> List[Dict[str, Any]]:
             }
         )
 
-        b2a_untriggered = (not b2a.get("triggered")) and b2a.get("call_count", -1) == 0
+        b2a_untriggered = (not b2a.get("triggered")) and b2a.get("call_count", -1) == 0 and b2a.get("status_label") == "正常未触发"
         assertions.append(
             {
                 "id": "A3_neg_b2a_explicit_untriggered",
@@ -556,11 +561,11 @@ def evaluate_assertions(record: Dict[str, Any]) -> List[Dict[str, Any]]:
             }
         )
 
-        b4_pass = bool(b4.get("is_passed")) and final.get("status") == "PASS" and len(final.get("findings", [])) == 0
+        b4_pass = (b4.get("is_passed") is False) and final.get("status") == "BLOCKED" and len(final.get("findings", [])) == 0
         assertions.append(
             {
                 "id": "A4_b4_and_final_consistent",
-                "name": "B4 关闸通过且最终报告为 0 缺陷 PASS",
+                "name": "B4 外部前提缺失且最终报告保留 0 个缺陷",
                 "passed": b4_pass,
                 "detail": f"b4_passed={b4.get('is_passed')}, final_status={final.get('status')}, final_findings={len(final.get('findings', []))}",
             }
@@ -581,8 +586,7 @@ def execute_single_sample(
         sample["synthetic_change_id"], sample["synthetic_patchset"], diff_text
     )
 
-    primary_stub = RecordingLLMProvider(OfflinePrimaryB2Stub(fault=fault))
-    adversary_stub = RecordingLLMProvider(OfflineAdversaryB2AStub(fault=fault))
+    primary_stub, adversary_stub = create_providers(fault=fault)
 
     with tempfile.TemporaryDirectory(prefix="hitl_pilot_src_") as tmp_dir:
         tmp_root = Path(tmp_dir)
@@ -591,34 +595,28 @@ def execute_single_sample(
         target_src.write_text(sample["source_code"], encoding="utf-8")
 
         inspector = LocalSourceInspector(source_root=tmp_root)
-        orchestrator = ObservingOrchestrator(
+        orchestrator = StabilityPipelineOrchestrator(
             diff_provider=diff_provider,
             primary_llm=primary_stub,
             adversary_llm=adversary_stub,
             source_inspector=inspector,
         )
 
-        archive_context = {
-            "knowledge_archive": "pass",
-            "hotspot_files": "pass",
-            "antipatterns": "pass",
-            "metrics_json": "pass",
-            "cross_version": "pass",
-            "sqlite_synced": "pass",
-        }
-        report = orchestrator.run(
-            change_id=sample["synthetic_change_id"],
-            patchset=sample["synthetic_patchset"],
-            archive_context=archive_context,
-            context={"inspected_files": [sample["repo_path"]]},
-            enforce_b4_gate=True,
-        )
+        events, snapshots = {}, {}
+        inspected_files = []
+        orchestrator.stages = [StageObserver(stage, events, snapshots) for stage in orchestrator.stages]
+        error = None
+        try:
+            report = orchestrator.run(change_id=sample["synthetic_change_id"],
+                                      patchset=sample["synthetic_patchset"],
+                                      context={"inspected_files": inspected_files})
+        except Exception as exc:
+            error = f"{type(exc).__name__}: {exc}"
+            report = None
 
-    ctx = orchestrator.last_ctx
-    executed_stages = list(orchestrator.last_executed_stages)
-
+    executed_stages = list(events)
     # B1.5
-    triage_obj = ctx.triage if ctx else None
+    triage_obj = snapshots.get("triage")
     b15_info = {
         "decision": triage_obj.decision.value if triage_obj else "UNKNOWN",
         "reason": triage_obj.reason if triage_obj else "",
@@ -626,7 +624,7 @@ def execute_single_sample(
     }
 
     # B2
-    b2_obj = ctx.b2 if ctx else None
+    b2_obj = snapshots.get("b2")
     exp = sample["expected"]
     exp_rule = exp.get("expected_rule_id")
     exp_line = exp.get("expected_line")
@@ -637,7 +635,7 @@ def execute_single_sample(
     hit_target = False
     if exp.get("should_hit"):
         for f in verified_list:
-            if f.rule_id == exp_rule and any(r.line == exp_line for r in f.evidence_refs):
+            if f.rule_id == exp_rule and any(r.line == exp_line and r.file == sample["repo_path"] for r in f.evidence_refs):
                 hit_target = True
                 break
 
@@ -645,13 +643,21 @@ def execute_single_sample(
     if exp.get("should_hit") and not hit_target:
         if not b15_info["entered_b2"]:
             missed_stage = "B1_5_TRIAGE"
-        elif not raw_list:
+        elif not any(f.rule_id == exp_rule and any(r.line == exp_line and r.file == sample["repo_path"] for r in f.evidence_refs) for f in raw_list):
             missed_stage = "B2_SCREENING (初筛未产生候选)"
         else:
             missed_stage = "B2_5_EVIDENCE_GATE (初筛产出但未通过物理锁或门禁)"
 
+    target_rule = exp_rule or "CR-1"
+    target_line = exp_line or next((n for n, line in enumerate(sample["source_code"].splitlines(), 1)
+                                    if "TransitionEffect(" in line), None)
+    raw_targets = [f for f in raw_list if f.rule_id == target_rule and
+                   any(r.file == sample["repo_path"] and r.line == target_line for r in f.evidence_refs)]
     b2_info = {
+        "raw_target_candidates": [_serialize_finding(f) for f in raw_targets],
         "call_count": len(primary_stub.produce_calls),
+        "raw_findings": [_serialize_finding(f) for f in raw_list],
+        "calls": primary_stub.produce_calls,
         "raw_count": len(raw_list),
         "verified_count": len(verified_list),
         "insufficient_count": len(ins_list),
@@ -665,13 +671,12 @@ def execute_single_sample(
     }
 
     # B2A
-    b2a_obj = ctx.b2a if ctx else None
+    b2a_obj = snapshots.get("b2a")
     adv_calls = len(adversary_stub.counter_calls)
     triggered = adv_calls > 0
     b2a_info = {
+        "calls": adversary_stub.counter_calls,
         "triggered": triggered,
-        "status_label": "已触发" if triggered else "未触发",
-        "untriggered_reason": "" if triggered else "B2 阶段过滤为 0 条验证候选，未进入 B2A 对抗模型调用",
         "call_count": adv_calls,
         "confirmed_count": b2a_obj.confirmed_count if b2a_obj else 0,
         "downgraded_count": b2a_obj.downgraded_count if b2a_obj else 0,
@@ -683,17 +688,18 @@ def execute_single_sample(
                 "rationale": p.rationale,
                 "original_grade": p.original_grade.value,
                 "final_grade": p.final_grade.value,
+                "result_finding": _serialize_finding(p.result_finding) if p.result_finding else None,
             }
             for p in (b2a_obj.proofs if b2a_obj else [])
         ],
     }
 
     # B4 & Final
-    gate_obj = report.gate_result
+    gate_obj = snapshots.get("gate")
     b4_items: List[Dict[str, str]] = []
     if gate_obj:
         for item in gate_obj.passed_items + gate_obj.failed_items:
-            b4_items.append({"name": item.name, "status": item.status, "message": item.message})
+            b4_items.append({"name": item.name, "status": item.status, "message": item.message, "source": "实际计算" if item.name == "strong_selfcheck" else "前提未提供"})
 
     b4_info = {
         "is_passed": bool(gate_obj.is_passed) if gate_obj else False,
@@ -701,12 +707,41 @@ def execute_single_sample(
         "summary": gate_obj.summary if gate_obj else "",
     }
     final_info = {
-        "status": report.status,
-        "triage_decision": report.triage_decision,
-        "summary": report.summary,
-        "findings": [_serialize_finding(f) for f in report.final_findings],
+        "status": report.status if report else "ERROR",
+        "triage_decision": report.triage_decision if report else None,
+        "summary": report.summary if report else error,
+        "findings": [_serialize_finding(f) for f in (report.final_findings if report else [])],
     }
 
+    missing = [name for name, field in STAGE_FIELDS.items()
+               if snapshots.get(field) is None and events.get(name, {}).get("state") != "not_triggered"]
+    halted = any(e.get("termination") for e in events.values())
+    if halted:
+        missing = [name for name in missing if name in events]
+    if b2_obj and (not b2_obj.workload_proof or not b2_obj.forced_explanation or not primary_stub.produce_calls):
+        missing.append("B2 调用或物理锁")
+    if b2a_obj and (not adv_calls or len(b2a_obj.proofs) != len(verified_list)):
+        missing.append("B2A 调用或处置凭证")
+    required_gate = {"strong_selfcheck", "knowledge_archive", "hotspot_files", "antipatterns",
+                     "metrics_json", "cross_version", "sqlite_synced"}
+    if gate_obj and {item["name"] for item in b4_items} != required_gate:
+        missing.append("B4 逐项门禁")
+    call_errors = [c["error"] for c in primary_stub.produce_calls + adversary_stub.counter_calls if "error" in c]
+    insufficient = bool(error or missing or call_errors)
+    if insufficient:
+        label = "运行异常/证据不足"
+    elif "B2A_ADVERSARIAL" not in events:
+        label = "阶段未到达"
+    elif triggered:
+        label = "已触发"
+    elif raw_list and not verified_list:
+        label = "B2.5 截断"
+    else:
+        label = "正常未触发"
+    b2_info["state"] = ("运行异常/证据不足" if "B2_SCREENING" in missing or events.get("B2_SCREENING", {}).get("state") == "error"
+                        else ("已到达" if b2_obj else "阶段未到达"))
+    b2a_info["status_label"] = label
+    b2a_info["untriggered_reason"] = "" if triggered else label
     record: Dict[str, Any] = {
         "scenario_id": sample["scenario_id"],
         "sample_role": sample["sample_role"],
@@ -717,6 +752,10 @@ def execute_single_sample(
         "highlight_lines": sample["highlight_lines"],
         "guard_lines": sample["guard_lines"],
         "expected": exp,
+        "inspected_files": inspected_files,
+        "inspected_files_source": "受控运行实际处理的 Diff 路径",
+        "stage_events": events,
+        "evidence_error": error or (f"证据不足: {missing + call_errors}" if insufficient else None),
         "effective_models": {
             "primary": primary_stub.get_model_identity(),
             "adversary": adversary_stub.get_model_identity(),
@@ -768,7 +807,7 @@ def run_pilot(
         samples = filtered
 
     records = [execute_single_sample(s, fault=fault, with_assistant=with_assistant) for s in samples]
-    all_passed = all(
+    all_passed = not any(r["evidence_error"] for r in records) and all(
         all(a.get("passed", False) for a in r.get("assertions", []))
         for r in records
     )
@@ -814,7 +853,7 @@ def run_pilot(
     _write_json_atomic(json_path, run_result)
     build_review_html(run_result, html_path)
 
-    exit_code = 0 if all_passed else 1
+    exit_code = 2 if any(r["evidence_error"] for r in records) else (0 if all_passed else 1)
     return exit_code, run_result
 
 
@@ -823,6 +862,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--repo-root", type=Path, default=DEFAULT_REPO_ROOT)
     parser.add_argument("--output-dir", type=Path, default=None)
     parser.add_argument("--scenario", default="all", help="all | VARIANT-POS | GUARDED-NEG 或完整 sample_id")
+    parser.add_argument("--mode", "--provider-mode", default="offline")
     parser.add_argument("--fault", default="none", choices=list(VALID_FAULTS))
     parser.add_argument("--draft", type=Path, default=None, help="从回归草稿 JSON 复跑")
     parser.add_argument("--with-assistant", dest="with_assistant", action="store_true", default=True)
@@ -830,6 +870,9 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     args = parser.parse_args(argv)
 
+    if args.mode != "offline":
+        print("仅授权离线模式，已拒绝连接", file=sys.stderr)
+        return 2
     scenario = args.scenario
     fault = args.fault
     draft_info: Optional[Dict[str, Any]] = None
@@ -838,17 +881,16 @@ def main(argv: Optional[List[str]] = None) -> int:
         if not args.draft.is_file():
             print(f"回归草稿不存在: {args.draft}", file=sys.stderr)
             return 2
-        draft_data = json.loads(args.draft.read_text(encoding="utf-8"))
-        scenario = str(draft_data["scenario_id"])
-        fault = str(draft_data.get("fault_mode", "none"))
-        if fault not in VALID_FAULTS:
-            print(f"草稿中未知 fault_mode: {fault}", file=sys.stderr)
+        try:
+            draft_data = json.loads(args.draft.read_text(encoding="utf-8"))
+            from draft_contract import validate_replay
+            draft_info = validate_replay(draft_data, load_pilot_samples(args.repo_root))
+            draft_info["draft_path"] = str(args.draft)
+            scenario = draft_data["scenario_id"]
+            fault = draft_data["fault_mode"]
+        except (ValueError, KeyError, TypeError, OSError) as exc:
+            print(f"草稿无效: {exc}", file=sys.stderr)
             return 2
-        draft_info = {
-            "draft_path": str(args.draft),
-            "human_verdict": draft_data.get("human_verdict"),
-            "human_reason": draft_data.get("human_reason"),
-        }
 
     out_dir = args.output_dir
     if out_dir is None:

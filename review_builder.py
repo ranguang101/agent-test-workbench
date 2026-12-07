@@ -283,10 +283,13 @@ def build_review_html(run_result: Dict[str, Any], output_path: Path) -> Path:
         for item in meta.get("known_unverified_points", [])
     )
 
+    from draft_contract import draft_template
+    from test_assistant import diagnose_run_record
     client_payload = {
         "metadata": meta,
         "scenarios": [
             {
+                "draft": draft_template(meta, s, diagnose_run_record(s)),
                 "scenario_id": s.get("scenario_id"),
                 "sample_role": s.get("sample_role"),
                 "repo_path": s.get("repo_path"),
@@ -433,21 +436,10 @@ def build_review_html(run_result: Dict[str, Any], output_path: Path) -> Path:
 
       const safeName = "draft_" + sc.scenario_id.replace(/[^A-Za-z0-9_-]+/g, "_") + ".json";
       const draft = {{
-        schema_version: "hitl_regression_draft_v1",
-        draft_status: "draft_pending_promotion",
+        ...sc.draft,
         created_at: new Date().toISOString(),
-        scenario_id: sc.scenario_id,
-        sample_role: sc.sample_role,
-        repo_path: sc.repo_path,
-        source_sha256: sc.source_sha256,
-        fault_mode: RUN_PAYLOAD.metadata.fault_mode || "none",
-        origin_repo_git_commit: RUN_PAYLOAD.metadata.origin_repo_git_commit,
-        source_run_timestamp: RUN_PAYLOAD.metadata.timestamp,
-        expected: sc.expected,
         human_verdict: selected.value,
         human_reason: reason,
-        first_divergence_stage: sc.first_divergence_stage || null,
-        failed_assertion_ids: sc.failed_assertion_ids || [],
         replay_command: "D:\\\\android-gerrit-stability-review\\\\.venv\\\\Scripts\\\\python.exe pilot_runner.py --draft " + safeName
       }};
 
