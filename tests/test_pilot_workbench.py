@@ -458,3 +458,28 @@ def test_insufficient_assertion_and_assistant_cli(tmp_path, monkeypatch, capsys)
     from review_builder import build_review_html
     page = build_review_html(result, tmp_path / "insufficient.html")
     assert "证据不足 / 运行异常" in page.read_text(encoding="utf8")
+
+
+@pytest.mark.parametrize(("status", "style"), [
+    ("PASS", "pill-pass"), ("ERROR", "pill-fail"), ("BLOCKED", "pill-fail"),
+    ("SKIPPED", "pill-neutral"), ("UNKNOWN", "pill-neutral"),
+])
+def test_final_status_badge(tmp_path, status, style):
+    from review_builder import build_review_html
+    _, result = pilot_runner.run_pilot(pilot_runner.DEFAULT_REPO_ROOT, tmp_path, scenario="VARIANT-POS")
+    result["scenarios"][0]["stages"]["final_report"]["status"] = status
+    page = build_review_html(result, tmp_path / "review.html").read_text(encoding="utf8")
+    assert f'<span class="pill {style}">{status}</span>' in page
+    if status != "PASS":
+        assert f'<span class="pill pill-pass">{status}</span>' not in page
+
+
+def test_expanded_assistant_wraps_long_paths(tmp_path):
+    import re
+    pilot_runner.run_pilot(pilot_runner.DEFAULT_REPO_ROOT, tmp_path, scenario="VARIANT-POS")
+    page = (tmp_path / "review.html").read_text(encoding="utf8")
+    rules = re.findall(r'([^{}]+)\{([^{}]*)\}', page.split("<style>")[1].split("</style>")[0])
+    styles = "".join(body for selectors, body in rules if ".assistant-details" in
+                     [selector.strip() for selector in selectors.split(",")])
+    assert re.search(r"min-width:\s*0\b", styles)
+    assert re.search(r"overflow-wrap:\s*anywhere\b", styles)

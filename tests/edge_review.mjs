@@ -1,16 +1,17 @@
 // Drive the installed Edge through its loopback debugging endpoint (Node 22+).
 import assert from "node:assert/strict";
 import {spawn} from "node:child_process";
-import {mkdir, readFile, readdir, writeFile} from "node:fs/promises";
+import {mkdir, mkdtemp, readFile, readdir, writeFile} from "node:fs/promises";
 import path from "node:path";
 import {setTimeout as delay} from "node:timers/promises";
 import {pathToFileURL} from "node:url";
 
 const root = path.resolve(process.argv[2]);
-const profile = path.join(root, "edge-profile");
-const downloads = path.join(root, "downloads");
-await mkdir(downloads); // A fresh directory prevents stale download matches.
-const edge = spawn("C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", [
+const attempt = await mkdtemp(path.join(root, "edge-run-"));
+const profile = path.join(attempt, "profile");
+const downloads = path.join(attempt, "downloads");
+await mkdir(downloads, {recursive: true});
+const edge = spawn(process.env.EDGE_PATH || "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", [
     "--headless=new", "--disable-background-networking", "--disable-sync", "--no-first-run",
     "--remote-debugging-port=0", "--user-data-dir=" + profile, "about:blank",
 ], {windowsHide: true, stdio: "ignore"});
@@ -82,16 +83,25 @@ try {
     await until(function pageReady() {
         return evaluate('document.readyState === "complete" && !!document.querySelector(".raw-record")');
     });
-    for (const width of [1440, 390]) {
-        await send("Emulation.setDeviceMetricsOverride", {width, height:900, deviceScaleFactor:1, mobile:false});
-        assert.ok(await evaluate("document.documentElement.scrollWidth <= innerWidth"), "layout overflow at " + width);
+    const layout = [];
+    async function checkLayout(state) {
+        for (const width of [1440, 390]) {
+            await send("Emulation.setDeviceMetricsOverride", {width, height:900, deviceScaleFactor:1, mobile:false});
+            const size = await evaluate("({innerWidth, scrollWidth:document.documentElement.scrollWidth})");
+            layout.push({state, ...size});
+            assert.equal(size.innerWidth, width);
+            assert.ok(size.scrollWidth <= width, state + ": " + size.scrollWidth + " > " + width);
+        }
     }
-    for (const panel of ["assistant-details", "raw-record"]) {
-        const expression = 'document.querySelector(".' + panel + '").open';
-        assert.equal(await evaluate(expression), false);
-        await click("." + panel + " summary");
-        assert.equal(await evaluate(expression), true);
+    await checkLayout("collapsed");
+    const count = await evaluate('document.querySelectorAll("details").length');
+    assert.ok(count > 0);
+    assert.equal(await evaluate('document.querySelectorAll("details[open]").length'), 0);
+    for (let i = 0; i < count; i++) {
+        await click("details:not([open]) > summary");
     }
+    assert.equal(await evaluate('document.querySelectorAll("details[open]").length'), count);
+    await checkLayout("expanded");
     const status = 'document.querySelector(".draft-status").textContent';
     await click(".reason-row button");
     assert.match(await evaluate(status), /选择/);
@@ -104,9 +114,12 @@ try {
     const filename = await until(async function downloadedDraft() {
         return (await readdir(downloads)).find(name => name.endsWith(".json"));
     });
+    assert.ok(await evaluate('document.querySelector(".draft-preview").getBoundingClientRect().height > 0'));
+    assert.equal(await evaluate('document.querySelectorAll("details[open]").length'), count);
+    await checkLayout("expanded-with-preview");
     assert.deepEqual(errors, []);
     const observation = {browser:version.Browser, download:path.join(downloads, filename),
-        widths:[1440,390], panelsExpanded:["assistant-details","raw-record"], errors};
+        widths:[1440,390], layout, expandedDetails:count, panelsExpanded:["assistant-details","raw-record"], errors};
     await writeFile(path.join(root,"edge-observation.json"), JSON.stringify(observation,null,2));
     await send("Browser.close");
 } finally {

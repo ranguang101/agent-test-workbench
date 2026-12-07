@@ -193,10 +193,13 @@ def _render_scenario_section(scenario: Dict[str, Any], idx: int) -> str:
     )
     gate_status = ("证据不足" if not b4_items else ("通过" if b4.get("is_passed") else "BLOCKED"))
     final_status = str(final.get("status", ""))
+    status_class = {"PASS": "pill-pass", "BLOCKED": "pill-fail", "ERROR": "pill-fail"}.get(
+        final_status, "pill-neutral"
+    )
     b4_html = (
         f'<div class="stage-box">'
         f'<div class="stage-title">4. B4 关闸与最终报告 '
-        f'<span class="pill {"pill-fail" if final_status == "BLOCKED" else "pill-pass"}">{html.escape(final_status)}</span></div>'
+        f'<span class="pill {status_class}">{html.escape(final_status)}</span></div>'
         f'<div class="outcomes"><div>试点断言<br>{overall_badge}</div><div>B4 发布门禁<br><b>{gate_status}</b></div></div>'
         f'<table><thead><tr><th>发布项</th><th>状态</th><th>来源</th></tr></thead><tbody>{gate_rows}</tbody></table>'
         f'<p>因外部门禁本已阻断，最终 BLOCKED 不单独作为高危阻断生效证明。</p>'
@@ -398,7 +401,9 @@ def build_review_html(run_result: Dict[str, Any], output_path: Path) -> Path:
     .reason-row button:hover {{ background: #1a7f37; }}
     .draft-status {{ margin-top: 8px; font-size: 13px; }}
     .draft-preview {{ margin-top: 8px; background: #f6f8fa; border: 1px solid var(--border); border-radius: 6px; padding: 10px; font-size: 12px; overflow-x: auto; }}
-    .panel, .meta-grid > div {{ min-width:0; overflow-wrap:anywhere; }}
+    .panel, .meta-grid > div, .scenario-card, .assistant-details, .assistant-body {{
+      min-width: 0; overflow-wrap: anywhere;
+    }}
     pre {{ white-space:pre-wrap; overflow-wrap:anywhere; }}
     .outcomes {{ display:grid; grid-template-columns:1fr 1fr; gap:12px; margin:10px 0; }}
     table {{ width:100%; border-collapse:collapse; }} th,td {{ text-align:left; padding:4px; border-bottom:1px solid var(--border); }}
