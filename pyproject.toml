@@ -1,0 +1,14 @@
+[project]
+name = "agent-test-workbench"
+version = "0.2.0"
+description = "人在回路的 Agent 测试工作台（首期试点：稳定性推演被动型 Agent）"
+readme = "README.md"
+requires-python = ">=3.11"
+# 当前离线试点阶段直接复用被测仓 D:\android-gerrit-stability-review\.venv 只读运行时环境（含 pydantic / loguru / pytest）；
+# 待后续需要独立运行时，再于此处声明独立依赖并通过 uv sync 构建专属 .venv。
+dependencies = []
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+python_functions = ["test_*"]

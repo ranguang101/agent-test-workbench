@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>稳定性推演 · 离线复核</title>
+  <style>
+    :root { color-scheme: light; font: 16px/1.55 system-ui, sans-serif; color: #202b39; background: #eef2f5; }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    header { background: #182f42; color: #fff; padding: 1.5rem max(1rem, calc((100% - 80rem)/2)); }
+    h1 { font-size: clamp(1.5rem, 3vw, 2.25rem); margin: 0 0 .3rem; letter-spacing: -.025em; }
+    p, h2, h3 { margin: 0 0 .5rem; }
+    header p { color: #d8e6ed; overflow-wrap: anywhere; }
+    main { max-width: 82rem; margin: 0 auto; padding: 1.15rem 1rem 2rem; }
+    nav { display: flex; gap: .5rem; flex-wrap: wrap; margin-bottom: 1rem; }
+    button, select, textarea { font: inherit; }
+    button { cursor: pointer; padding: .45rem .8rem; border: 1px solid #778898; border-radius: .4rem; background: #fff; color: #182f42; }
+    button[aria-pressed=true], button.primary { background: #245564; border-color: #245564; color: #fff; }
+    button:hover { box-shadow: inset 0 0 0 1px currentColor; }
+    :focus-visible { outline: 3px solid #bd591f; outline-offset: 3px; }
+    .grid { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); gap: 1rem; align-items: start; }
+    section, form { background: #fff; padding: 1rem 1.15rem; border: 1px solid #cad4de; border-radius: .65rem; min-width: 0; }
+    h2 { font-size: 1.13rem; }
+    .meta { font-size: .88rem; color: #48596a; overflow-wrap: anywhere; }
+    pre, code { font-family: Consolas, "Cascadia Mono", monospace; }
+    pre { margin: .6rem 0; font-size: .85rem; background: #edf4f4; overflow: auto; padding: .7rem; }
+    ol { margin: .55rem 0 0; padding: 0; list-style: none; }
+    li { padding: .55rem 0; border-top: 1px solid #d7e0e6; }
+    li p { margin: .2rem 0; overflow-wrap: anywhere; }
+    details, summary { margin-top: .45rem; }
+    summary { cursor: pointer; color: #245564; }
+    .pass { color: #1d623d; font-weight: 650; }
+    .fail { color: #a12724; font-weight: 650; }
+    .insufficient { color: #865a10; font-weight: 650; }
+    form { margin-top: 1rem; display: grid; gap: .55rem; }
+    form h2 { margin-bottom: 0; }
+    select, textarea { display: block; width: 100%; padding: .45rem; border: 1px solid #778898; border-radius: .35rem; background: #fff; color: inherit; }
+    textarea { min-height: 3.5rem; }
+    .actions { display: flex; gap: .55rem; flex-wrap: wrap; align-items: center; }
+    #notice { margin: 0; }
+    @media (max-width: 780px) { .grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>稳定性推演 · 离线复核</h1>
+    <p id="run-info"></p>
+  </header>
+  <main>
+    <nav id="cases" aria-label="试点样本"></nav>
+    <div class="grid">
+      <section aria-labelledby="source-title">
+        <h2 id="source-title">公开样本与预期</h2>
+        <p class="meta" id="source-path"></p>
+        <p id="expectation"></p>
+        <pre id="excerpt" tabindex="0" aria-label="关键源代码"></pre>
+        <details><summary>查看完整输入 Diff</summary><pre id="diff" tabindex="0"></pre></details>
+      </section>
+      <section aria-labelledby="trace-title">
+        <h2 id="trace-title">阶段证据</h2>
+        <p id="models" class="meta"></p>
+        <p id="run-error" class="insufficient" hidden></p>
+        <ol id="stages"></ol>
+        <h2>独立断言</h2>
+        <ol id="checks"></ol>
+        <details id="helper"><summary>展开测试助手</summary><p id="hint"></p></details>
+      </section>
+    </div>
+    <form id="review">
+      <h2>人工复核</h2>
+      <label>判定
+        <select id="verdict" required>
+          <option value="">请选择</option>
+          <option>通过</option><option>不通过</option><option>证据不足</option>
+        </select>
+      </label>
+      <label>理由<textarea id="reason" required placeholder="写下能支持判定的事实"></textarea></label>
+      <div class="actions">
+        <button class="primary" type="submit">保存回归草稿</button>
+        <p id="notice" class="meta" role="status"></p>
+      </div>
+    </form>
+  </main>
+  <script type="application/json" id="pilot-data">__PILOT_DATA__</script>
+  <script>
+    const run = JSON.parse(document.getElementById("pilot-data").textContent);
+    const byId = id => document.getElementById(id);
+    const set = (id, value) => { byId(id).textContent = value; };
+    const list = value => Array.isArray(value) ? value : [];
+    const labels = {pass: "通过", fail: "失败", insufficient: "证据不足"};
+    const titles = ["B1.5 分诊", "B2 初筛", "B2A 处置", "B4 关闸与最终报告"];
+    const keys = ["B1_5_TRIAGE", "B2_SCREENING", "B2A_ADVERSARIAL", "B4_GATE"];
+    const stateLabels = {not_reached: "未到达", not_triggered: "未触发", no_result: "未返回结果"};
+    const sampleNames = {"VARIANT-POS": "正例 · 缺少保护", "GUARDED-NEG": "负例 · 有提前返回保护"};
+    const reviews = new Map();
+    let active = 0;
+
+    function linesFor(result, stage, index) {
+      if (!stage.data) return [stateLabels[stage.state] || "无结果", stage.reason].filter(Boolean);
+      const data = stage.data;
+      if (index === 0) return [data.decision, data.reason].filter(Boolean);
+      if (index === 1) {
+        const findings = list(data.verified_findings);
+        return [
+          `候选 ${list(data.raw_findings).length} · 验证保留 ${findings.length}`,
+          ...findings.map(item => `${item.rule_id} · ${item.summary}`),
+        ];
+      }
+      if (index === 2) return [
+        `确认 ${data.confirmed_count} · 降级 ${data.downgraded_count} · 推翻 ${data.rejected_count}`,
+        ...list(data.proofs).map(proof => `${proof.verdict} · ${proof.rationale}`),
+      ];
+      return [
+        `${data.is_passed ? "发布门禁通过" : "发布门禁阻断"} · 流水线报告 ${result.report.status || "缺失"}`,
+        list(data.failed_items).length
+          ? `门禁缺项：${data.failed_items.map(item => item.name).join("、")}`
+          : "已提供门禁所需输入。",
+        ...list(result.report.final_findings).map(item => `${item.rule_id} · ${item.summary}`),
+      ];
+    }
+
+    function render(index) {
+      active = index;
+      const result = run.cases[index];
+      byId("cases").querySelectorAll("button").forEach((button, i) => {
+        button.setAttribute("aria-pressed", String(i === index));
+      });
+      set("source-path", result.repo_path);
+      set("expectation", result.expected.should_hit
+        ? "预期检出 CR-1：双空条件下仍会构造 TransitionEffect。"
+        : "预期不报目标风险：双空条件满足时先返回。");
+      const lines = result.source.split(/\r?\n/);
+      set("excerpt", lines.slice(24, 49).map((line, i) => `${String(i + 25).padStart(2)}  ${line}`).join("\n"));
+      set("diff", result.diff);
+      set("models", `B2 ${result.models.B2} · B2A ${result.models.B2A}`);
+      byId("run-error").hidden = !result.error;
+      set("run-error", result.error || "");
+      byId("stages").replaceChildren(...keys.map((key, i) => {
+        const stage = result.stages[key];
+        const item = document.createElement("li");
+        const title = document.createElement("strong");
+        title.textContent = titles[i];
+        item.append(title);
+        linesFor(result, stage, i).forEach(line => {
+          const text = document.createElement("p");
+          text.textContent = line;
+          item.append(text);
+        });
+        if (stage.data) {
+          const details = document.createElement("details");
+          const summary = document.createElement("summary");
+          const raw = document.createElement("pre");
+          summary.textContent = "原始阶段记录";
+          raw.tabIndex = 0;
+          raw.textContent = JSON.stringify(i === 3 ? {gate: stage.data, report: result.report} : stage.data, null, 2);
+          details.append(summary, raw);
+          item.append(details);
+        }
+        return item;
+      }));
+      byId("checks").replaceChildren(...result.checks.map(check => {
+        const item = document.createElement("li");
+        const status = document.createElement("span");
+        status.className = check.status;
+        status.textContent = labels[check.status];
+        item.append(status, " · ", check.label);
+        return item;
+      }));
+      byId("helper").open = false;
+      set("hint", "");
+      byId("verdict").value = reviews.get(index)?.verdict || "";
+      byId("reason").value = reviews.get(index)?.reason || "";
+      set("notice", "");
+    }
+
+    function diagnose() {
+      const result = run.cases[active];
+      const divergence = result.checks.find(check => check.status !== "pass");
+      if (result.error) return `运行未完成。先核对错误和最后一段已有记录：${result.error}`;
+      if (divergence) return `首个异常检查为「${divergence.label}」。在回归草稿中写下预期和实际阶段输出。`;
+      if (!result.expected.should_hit) return "先核对第 35–40 行的提前返回。B2 没有留下候选，B2A 因此未触发。";
+      return "先核对第 35 行构造调用是否可达，再对照 B2A 处置和最终报告。当前是固定离线响应。";
+    }
+
+    set("run-info", `固定离线响应 · ${run.fault === "none" ? "基线" : "已知坏行为"} · ${run.timestamp} · Git ${run.git_commit}`);
+    run.cases.forEach((result, i) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = sampleNames[result.name];
+      button.addEventListener("click", () => render(i));
+      byId("cases").append(button);
+    });
+    byId("helper").addEventListener("toggle", () => {
+      if (byId("helper").open) set("hint", diagnose());
+    });
+    byId("review").addEventListener("input", () => {
+      reviews.set(active, {verdict: byId("verdict").value, reason: byId("reason").value});
+    });
+    byId("review").addEventListener("submit", event => {
+      event.preventDefault();
+      const result = run.cases[active];
+      const reason = byId("reason").value.trim();
+      if (!reason) {
+        set("notice", "请填写判定理由。");
+        byId("reason").focus();
+        return;
+      }
+      const draft = {
+        status: "draft",
+        scenario: result.sample_id,
+        fixture_sha256: result.input_sha256,
+        verdict: byId("verdict").value,
+        reason,
+        expected: result.expected,
+        source_run: {timestamp: run.timestamp, git_commit: run.git_commit, mode: run.mode, fault: run.fault},
+        first_unmet_check: result.checks.find(check => check.status !== "pass")?.label ?? null,
+      };
+      const url = URL.createObjectURL(new Blob([JSON.stringify(draft, null, 2)], {type: "application/json"}));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `regression-${result.name}-draft.json`;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      set("notice", "回归草稿已交给浏览器下载。");
+    });
+    render(0);
+  </script>
+</body>
+</html>
