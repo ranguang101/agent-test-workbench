@@ -321,3 +321,47 @@ def test_provider_error_is_recorded(tmp_path, monkeypatch):
     assert code == 2
     call = result["scenarios"][0]["stages"]["b2_screening"]["calls"][0]
     assert "offline provider failed" in call["error"] and call["duration_ms"] >= 0
+
+
+@pytest.mark.parametrize("gate", ["snippet_alignment", "cross_validation"])
+def test_b25_cutoff_persists_evidence(tmp_path, monkeypatch, gate):
+    original = pilot_runner.OfflinePrimaryB2Stub.produce_candidate_findings
+
+    def produce(self, *args, **kwargs):
+        findings = original(self, *args, **kwargs)
+        finding, = findings
+        if gate == "snippet_alignment":
+            finding.evidence_refs[0].code_snippet = "missing_from_this_diff()"
+        else:
+            # The real CR-4 gate requires a view inflation or binding token.
+            finding.rule_id = "CR-4"
+        return findings
+
+    monkeypatch.setattr(pilot_runner.OfflinePrimaryB2Stub, "produce_candidate_findings", produce)
+    code, _ = pilot_runner.run_pilot(pilot_runner.DEFAULT_REPO_ROOT, tmp_path, scenario="VARIANT-POS")
+    assert code == 1
+    record, = json.loads((tmp_path / "run_result.json").read_text(encoding="utf8"))["scenarios"]
+    assert (tmp_path / "review.html").stat().st_size > 0
+    b2 = record["stages"]["b2_screening"]
+    assert b2["insufficient_count"] == 1 and b2["verified_count"] == 0
+    finding, = b2["insufficient_findings"]
+    assert finding["review_status"] == "insufficient_evidence"
+    assert finding["evidence_refs"] == b2["raw_findings"][0]["evidence_refs"]
+    assert record["stages"]["b2a_adversarial"]["status_label"] == "B2.5 截断"
+
+
+def test_b4_error_preserves_completed_b2a(tmp_path, monkeypatch):
+    from pipeline.stages.b4_gate import B4GateStage
+
+    def fail(self, ctx, env, options):
+        raise RuntimeError("B4 regression probe")
+
+    monkeypatch.setattr(B4GateStage, "execute", fail)
+    code, result = pilot_runner.run_pilot(pilot_runner.DEFAULT_REPO_ROOT, tmp_path, scenario="VARIANT-POS")
+    record, = result["scenarios"]
+    assert code == 2 and "B4 regression probe" in record["evidence_error"]
+    assert record["stage_events"]["B4_GATE"]["state"] == "error"
+    assert record["stage_events"]["B2A_ADVERSARIAL"]["state"] == "completed"
+    b2a = record["stages"]["b2a_adversarial"]
+    assert b2a["triggered"] and b2a["call_count"] == 1 and b2a["proofs"]
+    assert b2a["status_label"] == "已触发"

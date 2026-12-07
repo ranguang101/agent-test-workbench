@@ -431,24 +431,17 @@ def create_providers(mode="offline", fault="none"):
 
 
 def _serialize_finding(f: StabilityFinding) -> Dict[str, Any]:
-    return {
-        "rule_id": f.rule_id,
-        "risk_type": f.risk_type.value,
-        "evidence_grade": f.evidence_grade.value,
-        "impact_level": f.impact_level.value,
-        "initial_grade": f.initial_grade.value,
-        "final_grade": f.final_grade.value if f.final_grade else None,
-        "review_status": f.review_status.value,
-        "grade_adjustment": f.grade_adjustment.value if f.grade_adjustment else None,
-        "grade_reason": f.grade_reason,
-        "summary": f.summary,
-        "evidence": f.evidence,
-        "evidence_refs": [
-            {"id": r.id, "file": r.file, "line": r.line, "code_snippet": r.code_snippet}
-            for r in f.evidence_refs
-        ],
-        "source": f.source.value,
-    }
+    # B2.5 may return a partially constructed model with plain nested dicts.
+    data = f.model_dump(mode="json", warnings=False, include={
+        "rule_id", "risk_type", "evidence_grade", "impact_level", "initial_grade",
+        "final_grade", "review_status", "grade_adjustment", "grade_reason", "summary",
+        "evidence", "evidence_refs", "source",
+    })
+    data["evidence_refs"] = [
+        {key: ref[key] for key in ("id", "file", "line", "code_snippet")}
+        for ref in data["evidence_refs"]
+    ]
+    return data
 
 
 def evaluate_assertions(record: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -628,35 +621,36 @@ def execute_single_sample(
     exp = sample["expected"]
     exp_rule = exp.get("expected_rule_id")
     exp_line = exp.get("expected_line")
-    verified_list = list(b2_obj.verified_findings) if b2_obj else []
-    raw_list = list(b2_obj.raw_findings) if b2_obj else []
+    verified_list = [_serialize_finding(f) for f in b2_obj.verified_findings] if b2_obj else []
+    raw_list = [_serialize_finding(f) for f in b2_obj.raw_findings] if b2_obj else []
     ins_list = list(b2_obj.insufficient_evidence_findings) if b2_obj else []
 
-    hit_target = False
-    if exp.get("should_hit"):
-        for f in verified_list:
-            if f.rule_id == exp_rule and any(r.line == exp_line and r.file == sample["repo_path"] for r in f.evidence_refs):
-                hit_target = True
-                break
+    target_rule = exp_rule or "CR-1"
+    target_line = exp_line or next((n for n, line in enumerate(sample["source_code"].splitlines(), 1)
+                                    if "TransitionEffect(" in line), None)
+
+    def matches(finding):
+        return finding["rule_id"] == target_rule and any(
+            ref["file"] == sample["repo_path"] and ref["line"] == target_line
+            for ref in finding["evidence_refs"]
+        )
+
+    raw_targets = [f for f in raw_list if matches(f)]
+    hit_target = bool(exp.get("should_hit") and exp_rule and exp_line and any(map(matches, verified_list)))
 
     missed_stage: Optional[str] = None
     if exp.get("should_hit") and not hit_target:
         if not b15_info["entered_b2"]:
             missed_stage = "B1_5_TRIAGE"
-        elif not any(f.rule_id == exp_rule and any(r.line == exp_line and r.file == sample["repo_path"] for r in f.evidence_refs) for f in raw_list):
+        elif not raw_targets:
             missed_stage = "B2_SCREENING (初筛未产生候选)"
         else:
             missed_stage = "B2_5_EVIDENCE_GATE (初筛产出但未通过物理锁或门禁)"
 
-    target_rule = exp_rule or "CR-1"
-    target_line = exp_line or next((n for n, line in enumerate(sample["source_code"].splitlines(), 1)
-                                    if "TransitionEffect(" in line), None)
-    raw_targets = [f for f in raw_list if f.rule_id == target_rule and
-                   any(r.file == sample["repo_path"] and r.line == target_line for r in f.evidence_refs)]
     b2_info = {
-        "raw_target_candidates": [_serialize_finding(f) for f in raw_targets],
+        "raw_target_candidates": raw_targets,
         "call_count": len(primary_stub.produce_calls),
-        "raw_findings": [_serialize_finding(f) for f in raw_list],
+        "raw_findings": raw_list,
         "calls": primary_stub.produce_calls,
         "raw_count": len(raw_list),
         "verified_count": len(verified_list),
@@ -664,7 +658,7 @@ def execute_single_sample(
         "parse_errors_count": len(b2_obj.parse_errors) if b2_obj else 0,
         "lock1_passed": bool(b2_obj.workload_proof.is_passed) if b2_obj and b2_obj.workload_proof else False,
         "lock3_passed": bool(b2_obj.forced_explanation.is_passed) if b2_obj and b2_obj.forced_explanation else False,
-        "verified_findings": [_serialize_finding(f) for f in verified_list],
+        "verified_findings": verified_list,
         "insufficient_findings": [_serialize_finding(f) for f in ins_list],
         "hit_target": hit_target,
         "missed_stage": missed_stage,
@@ -720,7 +714,8 @@ def execute_single_sample(
         missing = [name for name in missing if name in events]
     if b2_obj and (not b2_obj.workload_proof or not b2_obj.forced_explanation or not primary_stub.produce_calls):
         missing.append("B2 调用或物理锁")
-    if b2a_obj and (not adv_calls or len(b2a_obj.proofs) != len(verified_list)):
+    incomplete_proofs = b2a_obj is not None and (not adv_calls or len(b2a_obj.proofs) != len(verified_list))
+    if incomplete_proofs:
         missing.append("B2A 调用或处置凭证")
     required_gate = {"strong_selfcheck", "knowledge_archive", "hotspot_files", "antipatterns",
                      "metrics_json", "cross_version", "sqlite_synced"}
@@ -728,7 +723,10 @@ def execute_single_sample(
         missing.append("B4 逐项门禁")
     call_errors = [c["error"] for c in primary_stub.produce_calls + adversary_stub.counter_calls if "error" in c]
     insufficient = bool(error or missing or call_errors)
-    if insufficient:
+    b2a_state = events.get("B2A_ADVERSARIAL", {}).get("state")
+    if (b2a_state == "error" or incomplete_proofs or call_errors
+            or (b2a_state is None and insufficient)
+            or (b2a_state == "completed" and b2a_obj is None)):
         label = "运行异常/证据不足"
     elif "B2A_ADVERSARIAL" not in events:
         label = "阶段未到达"
@@ -753,7 +751,7 @@ def execute_single_sample(
         "guard_lines": sample["guard_lines"],
         "expected": exp,
         "inspected_files": inspected_files,
-        "inspected_files_source": "受控运行实际处理的 Diff 路径",
+        "inspected_files_source": "受控运行实际处理的 Diff 路径（不冒充真实模型已审读）",
         "stage_events": events,
         "evidence_error": error or (f"证据不足: {missing + call_errors}" if insufficient else None),
         "effective_models": {
