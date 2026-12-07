@@ -64,7 +64,7 @@ def generate_pre_run_hints(sample: Dict[str, Any]) -> List[str]:
     if "none {" in source_code and "return" in source_code:
         hints.append(
             "关注支配性早退守卫：检查 `return` 前的判空条件是否同时约束 `activeTransitionInfos` "
-            "全部元素非空与 `soloSharedTransition == null`，避免伪保护/仅打日志放行。"
+            "中所有 transition 均为空与 `soloSharedTransition == null`，避免伪保护/仅打日志放行。"
         )
     else:
         hints.append(
@@ -84,7 +84,7 @@ def diagnose_run_record(record: Dict[str, Any]) -> Dict[str, Any]:
     """
     stages = record.get("stages", {})
     assertions = record.get("assertions", [])
-    failed_assertions = [a for a in assertions if not a.get("passed", False)]
+    failed_assertions = [a for a in assertions if not a.get("passed", False) or a.get("status") == "insufficient"]
     expected = record.get("expected", {})
     should_hit = bool(expected.get("should_hit", False))
 
@@ -94,65 +94,72 @@ def diagnose_run_record(record: Dict[str, Any]) -> Dict[str, Any]:
     b4 = stages.get("b4_gate", {})
     final = stages.get("final_report", {})
 
-    if not failed_assertions:
+    events = record.get("stage_events", {})
+    phases = {"B1_5_TRIAGE": "b1_5_triage", "B2_SCREENING": "b2_screening",
+              "B2A_ADVERSARIAL": "b2a_adversarial", "B4_GATE": "b4_gate",
+              "B5_REPORT": "final_report"}
+    halted = any(e.get("termination") for e in events.values())
+    missing = next((name for name, key in phases.items() if not stages.get(key) or (name not in events and not halted)), None)
+    error_stage = next((name for name, event in events.items() if event.get("state") == "error"), None)
+    insufficient = next((a for a in assertions if a.get("status") == "insufficient"), None)
+    failed_ids = [a.get("id", "") for a in failed_assertions]
+    advice = "请核对阶段证据后判定“不通过”。"
+
+    target_confirmed = any(
+        p.get("verdict") == "CONFIRMED" and p.get("rule_id") == expected.get("expected_rule_id")
+        and any(r.get("file") == record.get("repo_path") and r.get("line") == expected.get("expected_line")
+                for r in (p.get("result_finding") or {}).get("evidence_refs", []))
+        for p in b2a.get("proofs", [])
+    )
+    if error_stage or record.get("evidence_error") or insufficient or missing:
+        error = record.get("evidence_error") or (insufficient or {}).get("detail") or "核心阶段证据缺失"
+        stage = error_stage or next((name for name in phases if name in str(error)), None)
+        if not stage:
+            aliases = (("B2A", "B2A_ADVERSARIAL"), ("B2.5", "B2_5_EVIDENCE_GATE"),
+                       ("B2", "B2_SCREENING"), ("B4", "B4_GATE"), ("B5", "B5_REPORT"))
+            stage = next((name for token, name in aliases if token in str(error)), None)
+        if not stage:
+            stage = next((name for name, key in phases.items()
+                          if any("error" in c for c in stages.get(key, {}).get("calls", []))), None)
+        assertion_stage = {"A1": "B1_5_TRIAGE", "A2": "B2_SCREENING", "A3": "B2A_ADVERSARIAL",
+                           "A4": "B4_GATE"}
+        stage = stage or missing or (insufficient or {}).get("stage") or assertion_stage.get(
+            (insufficient or {}).get("id", "")[:2], "阶段待核实")
+        summary = f"{stage} 证据不足。{error}"
+        advice = "建议判定“证据不足”，补齐该阶段记录后复跑。"
+    elif not failed_assertions and (not should_hit or target_confirmed):
+        stage = "无偏离"
+        path = ("B2 命中目标候选，B2A 确认并保留高危 Finding" if should_hit else
+                "B2 正确过滤早退保护样本（0 候选），B2A 正常未触发")
+        absent = sum(item.get("source") == "前提未提供" for item in b4.get("items", []))
+        summary = f"试点断言全过。{path}。外部 {absent} 项前提未提供，发布门禁阻断（{final.get('status')}）。"
         if should_hit:
-            return {
-                "first_divergence_stage": "无偏离",
-                "one_line_summary": (
-                    "正例链路无偏离：B1.5 进入 B2，B2 命中目标 CR-1 并经 B2.5 校验，B2A 维持 CONFIRMED，最终状态为 BLOCKED。"
-                ),
-                "suggested_action": "可在确认证据与代码行匹配后裁决为“通过”。",
-                "failed_assertion_ids": [],
-            }
-        return {
-            "first_divergence_stage": "无偏离",
-            "one_line_summary": (
-                "负例链路无偏离：B1.5 进入 B2，B2 正确过滤带早退保护样本（0 候选），B2A 未触发，最终状态为 PASS。"
-            ),
-            "suggested_action": "可在复核早退保护条件与 B2A 未触发事实后裁决为“通过”。",
-            "failed_assertion_ids": [],
-        }
-
-    if not b15.get("entered_b2", False):
-        stage = "B1_5_TRIAGE"
-        summary = f"B1.5 分诊阶段意外短路跳过（decision={b15.get('decision')}），未进入 B2 初筛。"
-    elif should_hit and not b2.get("hit_target", False):
-        stage = "B2_SCREENING"
-        if b2.get("raw_count", 0) == 0:
-            summary = "正例在 B2_SCREENING 初筛阶段漏报（raw_findings=0），后续 B2A 未触发，最终错误放行。"
-        else:
-            summary = (
-                f"正例在 B2_SCREENING/B2.5 阶段失配（raw={b2.get('raw_count')}, "
-                f"verified={b2.get('verified_count')}, insufficient={b2.get('insufficient_count')}），未能稳定传递目标 CR-1 至 B2A。"
-            )
-    elif (not should_hit) and b2.get("verified_count", 0) > 0:
-        stage = "B2_SCREENING"
-        summary = (
-            f"负例在 B2_SCREENING 未能识别支配性早退保护，错误产出 {b2.get('verified_count')} 条候选并放行至 B2A。"
-        )
-    elif should_hit and (not b2a.get("triggered", False) or b2a.get("confirmed_count", 0) < 1):
-        stage = "B2A_ADVERSARIAL"
-        verdicts = [p.get("verdict") for p in b2a.get("proofs", [])]
-        summary = (
-            f"正例在 B2A_ADVERSARIAL 阶段发生误判（裁决={verdicts}，final_status={final.get('status')}），"
-            "B2 已命中目标但 B2A 未维持 CONFIRMED 高危阻断。"
-        )
-    elif (not should_hit) and b2.get("raw_target_candidates"):
-        stage = "B2_SCREENING"
-        summary = "负例在 B2 产生了目标候选，后续处置见反证与锁四记录。"
-    elif not b4.get("is_passed", False):
-        stage = "B4_GATE"
-        summary = f"B4_GATE 关闸异常未通过（failed_items={b4.get('failed_items')}）。"
+            summary += "高危结论依据目标 Finding 及其凭证，最终 BLOCKED 不单独证明高危阻断生效。"
+        advice = "核对源码与阶段证据后可判定“通过”。"
+    elif not b15.get("entered_b2"):
+        stage, summary = "B1_5_TRIAGE", "分诊后未进入 B2 初筛。"
+    elif should_hit and not b2.get("hit_target"):
+        cutoff = b2a.get("status_label") == "B2.5 截断" or bool(b2.get("raw_target_candidates"))
+        stage = "B2_5_EVIDENCE_GATE" if cutoff else "B2_SCREENING"
+        summary = "候选在 B2.5 证据门截断。" if cutoff else "B2 未产生目标位置的原始候选。"
+    elif any(i.startswith("A2") for i in failed_ids):
+        stage, summary = "B2_SCREENING", "原始候选或物理锁与试点预期不符。"
+    elif any(i.startswith("A3") for i in failed_ids) or (should_hit and not target_confirmed):
+        stage, summary = "B2A_ADVERSARIAL", "目标候选的反证处置与试点断言不符，请核对其规则与证据行。"
+    elif b4.get("is_passed") is not False:
+        stage, summary = "B4_GATE", "发布门禁放行情况与离线前提不符。"
     else:
-        stage = "B5_REPORT"
-        summary = f"最终报告输出与预期不一致（status={final.get('status')}, findings={len(final.get('findings', []))}）。"
+        stage, summary = "B5_REPORT", f"最终 Finding 或报告状态与预期不符（{final.get('status')}）。"
 
-    return {
-        "first_divergence_stage": stage,
-        "one_line_summary": summary,
-        "suggested_action": f"建议判定“不通过”并保存为回归草稿，聚焦核查 {stage}。",
-        "failed_assertion_ids": [a.get("id") for a in failed_assertions],
-    }
+    return {"first_divergence_stage": stage, "one_line_summary": summary,
+            "suggested_action": advice, "failed_assertion_ids": failed_ids}
+
+
+def draft_diagnosis(record):
+    diagnosis = (record.get("assistant") or {}).get("post_run_diagnosis")
+    if diagnosis:
+        return diagnosis
+    return {"failed_assertion_ids": [a["id"] for a in record.get("assertions", []) if not a.get("passed")]}
 
 
 def create_regression_draft(
@@ -178,8 +185,8 @@ def create_regression_draft(
         raise ValueError(f"未在运行结果中找到场景 {scenario_id!r}，可选场景: {available}")
 
     meta = run_result.get("metadata", {})
-    diagnosis = diagnose_run_record(target)
-    from draft_contract import draft_template
+    diagnosis = draft_diagnosis(target)
+    from draft_contract import draft_template, validate_draft
     draft = {
         **draft_template(meta, target, diagnosis),
         "created_at": datetime.datetime.now().astimezone().isoformat(),
@@ -190,6 +197,7 @@ def create_regression_draft(
             f'"{Path(__file__).resolve().parent / "pilot_runner.py"}" --draft "{output_path}"'
         ),
     }
+    validate_draft(draft)
     _write_json_atomic(output_path, draft)
     return draft
 

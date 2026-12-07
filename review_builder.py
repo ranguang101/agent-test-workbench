@@ -12,12 +12,30 @@ from __future__ import annotations
 import html
 import json
 from pathlib import Path
+import sys
 from typing import Any, Dict, List
 
 
 def _safe_json_for_script(obj: Any) -> str:
     """安全嵌入 <script> 的 JSON 字符串（防止 </script> 闭合破坏）"""
-    return json.dumps(obj, ensure_ascii=False).replace("</", "<\\/")
+    return json.dumps(obj, ensure_ascii=False).replace("<", r"\u003c")
+
+
+def _text(value):
+    return html.escape(str(value))
+
+
+def _json_text(value):
+    return _text(json.dumps(value, ensure_ascii=False, indent=2))
+
+
+def _duration(stage):
+    return sum(call.get("duration_ms", 0) for call in stage.get("calls", []))
+
+
+def _incomplete(record):
+    return bool(record.get("evidence_error") or any(
+        assertion.get("status") == "insufficient" for assertion in record.get("assertions", [])))
 
 
 def _render_source_lines(
@@ -70,6 +88,10 @@ def _render_scenario_section(scenario: Dict[str, Any], idx: int) -> str:
         else '<span class="pill pill-fail">存在硬断言失败（红灯）</span>'
     )
 
+    incomplete = _incomplete(scenario)
+    if incomplete:
+        overall_badge = '<span class="pill pill-warn">证据不足 / 运行异常</span>'
+    events = scenario.get("stage_events", {})
     code_html = _render_source_lines(
         str(scenario.get("source_code", "")),
         list(scenario.get("highlight_lines", [])),
@@ -83,7 +105,7 @@ def _render_scenario_section(scenario: Dict[str, Any], idx: int) -> str:
         f'<div class="stage-title">1. B1.5 确定性分诊 '
         f'<span class="pill {"pill-pass" if b15_entered else "pill-fail"}">'
         f'{"已进入 B2" if b15_entered else "已跳过/未进 B2"}</span></div>'
-        f'<div>决策：<code>{html.escape(str(b15.get("decision", "")))}</code></div>'
+        f'<div>状态：{_text(events.get("B1_5_TRIAGE", {}).get("state", "未到达"))} · 决策：<code>{html.escape(str(b15.get("decision", "")))}</code></div>'
         f'<div class="muted">{html.escape(str(b15.get("reason", "")))}</div>'
         f'</div>'
     )
@@ -111,12 +133,14 @@ def _render_scenario_section(scenario: Dict[str, Any], idx: int) -> str:
         f'<div class="stage-box">'
         f'<div class="stage-title">2. B2 初筛与 B2.5 物理锁 '
         f'<span class="pill {"pill-pass" if b2.get("hit_target") or (not expected.get("should_hit") and b2.get("verified_count", 0) == 0) else "pill-warn"}">'
-        f'raw={b2.get("raw_count", 0)} / verified={b2.get("verified_count", 0)}</span></div>'
-        f'<div>模型调用次数：<code>{b2.get("call_count", 0)}</code> | '
+        f'raw={_text(b2.get("raw_count", 0))} / verified={_text(b2.get("verified_count", 0))}</span></div>'
+        f'<div>模型调用次数：<code>{_text(b2.get("call_count", 0))}</code> | '
         f'锁一(工作量)：<code>{"PASS" if b2.get("lock1_passed") else "FAIL"}</code> | '
         f'锁三(敏感特征)：<code>{"PASS" if b2.get("lock3_passed") else "FAIL"}</code> | '
         f'insufficient：<code>{len(b2_insufficient)}</code></div>'
         f'<div class="detail-block">{b2_findings_desc}</div>'
+        f'<div>{_text(b2.get("state"))} · 调用耗时 {_duration(b2):.2f} ms</div>'
+        f'<details><summary>原始目标候选与截断详情</summary><pre>{_json_text({"raw_target_candidates": b2.get("raw_target_candidates", []), "insufficient_findings": b2_insufficient})}</pre></details>'
         f'{b2_miss_html}'
         f'</div>'
     )
@@ -129,7 +153,8 @@ def _render_scenario_section(scenario: Dict[str, Any], idx: int) -> str:
         proof_rows = "<br/>".join(
             f"• <code>{html.escape(str(p.get('rule_id')))}</code> "
             f"裁决=<b>{html.escape(str(p.get('verdict')))}</b> "
-            f"({html.escape(str(p.get('original_grade')))} → {html.escape(str(p.get('final_grade')))})："
+            f"反证返回等级 proof.final_grade=<b>{_text(p.get('final_grade'))}</b> · "
+            f"锁四后 result_finding 有效等级=<b>{_text((p.get('result_finding') or {}).get('final_grade') or (p.get('result_finding') or {}).get('initial_grade') or '无')}</b> · "
             f"{html.escape(str(p.get('rationale', '')))}"
             for p in proofs
         )
@@ -143,8 +168,8 @@ def _render_scenario_section(scenario: Dict[str, Any], idx: int) -> str:
         f'<div class="stage-box">'
         f'<div class="stage-title">3. B2A 异构对抗处置 '
         f'<span class="pill {"pill-info" if b2a_triggered else "pill-neutral"}">{html.escape(b2a_status_label)}</span></div>'
-        f'<div>对抗模型调用次数：<code>{b2a.get("call_count", 0)}</code> | '
-        f'确认={b2a.get("confirmed_count", 0)}, 降级={b2a.get("downgraded_count", 0)}, 推翻={b2a.get("rejected_count", 0)}</div>'
+        f'<div>对抗模型调用次数：<code>{_text(b2a.get("call_count", 0))}</code> | '
+        f'耗时 {_duration(b2a):.2f} ms · 确认={_text(b2a.get("confirmed_count", 0))}, 降级={_text(b2a.get("downgraded_count", 0))}, 推翻={_text(b2a.get("rejected_count", 0))}</div>'
         f'<div class="detail-block">{proof_rows}</div>'
         f'</div>'
     )
@@ -162,16 +187,19 @@ def _render_scenario_section(scenario: Dict[str, Any], idx: int) -> str:
         or '<span class="muted">最终报告无缺陷条目（0 条）</span>'
     )
     b4_items = b4.get("items", []) or []
-    b4_items_text = ", ".join(
-        f"{item.get('name')}:{item.get('status')}" for item in b4_items
+    gate_rows = "".join(
+        f"<tr><td>{_text(i.get('name'))}</td><td>{_text(i.get('status'))}</td><td>{_text(i.get('source'))}</td></tr>"
+        for i in b4_items
     )
+    gate_status = ("证据不足" if not b4_items else ("通过" if b4.get("is_passed") else "BLOCKED"))
     final_status = str(final.get("status", ""))
     b4_html = (
         f'<div class="stage-box">'
         f'<div class="stage-title">4. B4 关闸与最终报告 '
         f'<span class="pill {"pill-fail" if final_status == "BLOCKED" else "pill-pass"}">{html.escape(final_status)}</span></div>'
-        f'<div>B4 关闸：<code>{"PASS" if b4.get("is_passed") else "BLOCKED"}</code>'
-        f'（<code>{html.escape(b4_items_text)}</code>）</div>'
+        f'<div class="outcomes"><div>试点断言<br>{overall_badge}</div><div>B4 发布门禁<br><b>{gate_status}</b></div></div>'
+        f'<table><thead><tr><th>发布项</th><th>状态</th><th>来源</th></tr></thead><tbody>{gate_rows}</tbody></table>'
+        f'<p>因外部门禁本已阻断，最终 BLOCKED 不单独作为高危阻断生效证明。</p>'
         f'<div class="detail-block">{final_findings_desc}</div>'
         f'<div class="muted">实际执行阶段：<code>{" → ".join(html.escape(str(s)) for s in executed_stages)}</code></div>'
         f'<div class="muted">报告摘要：{html.escape(str(final.get("summary", "")))}</div>'
@@ -182,9 +210,10 @@ def _render_scenario_section(scenario: Dict[str, Any], idx: int) -> str:
     assertion_rows = []
     for a in assertions:
         passed = bool(a.get("passed", False))
+        insufficient_row = a.get("status") == "insufficient" or (incomplete and not passed)
         assertion_rows.append(
             f'<div class="assert-row {"assert-pass" if passed else "assert-fail"}">'
-            f'<span class="pill {"pill-pass" if passed else "pill-fail"}">{"PASS" if passed else "FAIL"}</span>'
+            f'<span class="pill {"pill-warn" if insufficient_row else ("pill-pass" if passed else "pill-fail")}">{"证据不足" if insufficient_row else ("PASS" if passed else "FAIL")}</span>'
             f'<b>{html.escape(str(a.get("id")))}</b>：{html.escape(str(a.get("name")))}'
             f'<div class="muted">{html.escape(str(a.get("detail", "")))}</div>'
             f'</div>'
@@ -224,10 +253,9 @@ def _render_scenario_section(scenario: Dict[str, Any], idx: int) -> str:
           <h3>上下文源码与事先预期</h3>
           <div class="expect-box">
             <div><b>事先业务预期</b>：{html.escape(str(expected.get("business_expectation", "")))}</div>
-            <div class="muted">预期命中：<code>{expected.get("should_hit")}</code> | '
-            f'预期规则：<code>{html.escape(str(expected.get("expected_rule_id")))}</code> | '
-            f'预期行号：<code>{html.escape(str(expected.get("expected_line")))}</code></div>
+            <div class="muted">预期命中：<code>{_text(expected.get("should_hit"))}</code> | 预期规则：<code>{html.escape(str(expected.get("expected_rule_id")))}</code> | 预期行号：<code>{html.escape(str(expected.get("expected_line")))}</code></div>
           </div>
+          <p>{_text(scenario.get("inspected_files_source", ""))}<br><code>{_text(", ".join(scenario.get("inspected_files", [])))}</code></p>
           <div class="code-box">{code_html}</div>
         </div>
 
@@ -245,6 +273,8 @@ def _render_scenario_section(scenario: Dict[str, Any], idx: int) -> str:
         {assertions_html}
       </div>
 
+      <p class="warn-line">{_text(scenario.get("evidence_error") or "")}</p>
+      <details class="raw-record"><summary>查看原始阶段记录</summary><pre>{_json_text({"stage_events": events, "stages": stages})}</pre></details>
       <details class="assistant-details">
         <summary>按需测试助手诊断（默认折叠防锚定，点击展开）</summary>
         <div class="assistant-body">{assistant_inner}</div>
@@ -258,10 +288,10 @@ def _render_scenario_section(scenario: Dict[str, Any], idx: int) -> str:
           <label><input type="radio" name="verdict-{idx}" value="证据不足" /> 证据不足</label>
         </div>
         <div class="reason-row">
-          <input type="text" id="reason-{idx}" placeholder="请填写一句简短判定理由（例如：B2A 错误洗白正例 CR-1 导致高危未阻断）" />
+          <input type="text" id="reason-{idx}" aria-label="判定理由" required placeholder="请填写一句简短判定理由（例如：B2A 错误洗白正例 CR-1 导致高危未阻断）" />
           <button type="button" onclick="saveDraft({idx})">保存为回归草稿 (JSON)</button>
         </div>
-        <div id="draft-status-{idx}" class="draft-status"></div>
+        <div id="draft-status-{idx}" class="draft-status" role="status"></div>
         <pre id="draft-preview-{idx}" class="draft-preview" style="display:none;"></pre>
       </div>
     </section>
@@ -284,28 +314,30 @@ def build_review_html(run_result: Dict[str, Any], output_path: Path) -> Path:
     )
 
     from draft_contract import draft_template
-    from test_assistant import diagnose_run_record
+    from test_assistant import draft_diagnosis
     client_payload = {
         "metadata": meta,
         "scenarios": [
-            {
-                "draft": draft_template(meta, s, diagnose_run_record(s)),
-                "scenario_id": s.get("scenario_id"),
-                "sample_role": s.get("sample_role"),
-                "repo_path": s.get("repo_path"),
-                "source_sha256": s.get("source_sha256"),
-                "expected": s.get("expected"),
-                "failed_assertion_ids": [
-                    a.get("id") for a in s.get("assertions", []) if not a.get("passed", False)
-                ],
-                "first_divergence_stage": (
-                    (s.get("assistant") or {}).get("post_run_diagnosis", {}).get("first_divergence_stage")
-                ),
-            }
+            {"draft": draft_template(meta, s, draft_diagnosis(s)), "scenario_id": s["scenario_id"]}
             for s in scenarios
         ],
     }
 
+    run_incomplete = any(_incomplete(s) for s in scenarios)
+    call_summary = []
+    for title, key in (("B2", "b2_screening"), ("B2A", "b2a_adversarial")):
+        observations = [s["stages"].get(key, {}) for s in scenarios]
+        call_summary.append(f"{title} {sum(o.get('call_count', 0) for o in observations)} 次 / "
+                            f"{sum(_duration(o) for o in observations):.2f} ms")
+    draft = meta.get("source_draft") or {}
+    replay_html = ""
+    if draft:
+        notice = draft.get("notice", "")
+        if draft.get("evaluation") == "new_evaluation":
+            notice += "：新评测且不自动带入原人工结论"
+        replay_html = f"<div><b>草稿复跑</b><p>{_text(draft.get('evaluation'))} · {_text(notice)}</p><code>{_text(draft.get('draft_path'))}</code></div>"
+
+    replay_prefix = f'& "{sys.executable}" "{Path(__file__).with_name("pilot_runner.py").resolve()}" --draft '
     page_html = f"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -366,6 +398,12 @@ def build_review_html(run_result: Dict[str, Any], output_path: Path) -> Path:
     .reason-row button:hover {{ background: #1a7f37; }}
     .draft-status {{ margin-top: 8px; font-size: 13px; }}
     .draft-preview {{ margin-top: 8px; background: #f6f8fa; border: 1px solid var(--border); border-radius: 6px; padding: 10px; font-size: 12px; overflow-x: auto; }}
+    .panel, .meta-grid > div {{ min-width:0; overflow-wrap:anywhere; }}
+    pre {{ white-space:pre-wrap; overflow-wrap:anywhere; }}
+    .outcomes {{ display:grid; grid-template-columns:1fr 1fr; gap:12px; margin:10px 0; }}
+    table {{ width:100%; border-collapse:collapse; }} th,td {{ text-align:left; padding:4px; border-bottom:1px solid var(--border); }}
+    summary {{cursor:pointer}} .raw-record {{padding:10px 0}}
+    @media(max-width:600px) {{ body {{padding:8px}} .card-header {{display:block;overflow-wrap:anywhere}} .reason-row input[type=text] {{min-width:0;width:100%}} }}
   </style>
 </head>
 <body>
@@ -373,8 +411,8 @@ def build_review_html(run_result: Dict[str, Any], output_path: Path) -> Path:
     <h1>稳定性推演工作台 · 一页本地复核视图</h1>
     <div class="banner">
       <b>离线边界声明：</b>{html.escape(str(meta.get("offline_stub_notice", "")))}
-      <span class="pill {"pill-pass" if all_passed else "pill-fail"}" style="margin-left:8px;">
-        整轮硬断言：{"全绿通过" if all_passed else "存在变红失败"}
+      <span class="pill {"pill-warn" if run_incomplete else ("pill-pass" if all_passed else "pill-fail")}" style="margin-left:8px;">
+        整轮硬断言：{"证据不足 / 运行异常" if run_incomplete else ("全绿通过" if all_passed else "存在变红失败")}
       </span>
     </div>
 
@@ -388,6 +426,7 @@ def build_review_html(run_result: Dict[str, Any], output_path: Path) -> Path:
       </div>
     </div>
 
+    <div class="meta-grid"><div><b>模型调用汇总</b><br>{" · ".join(call_summary)}</div>{replay_html}</div>
     {scenarios_html}
 
     <div class="panel">
@@ -396,6 +435,7 @@ def build_review_html(run_result: Dict[str, Any], output_path: Path) -> Path:
     </div>
   </div>
 
+  <script type="application/json" id="run-result">{_safe_json_for_script(run_result)}</script>
   <script>
     const RUN_PAYLOAD = {_safe_json_for_script(client_payload)};
 
@@ -440,7 +480,7 @@ def build_review_html(run_result: Dict[str, Any], output_path: Path) -> Path:
         created_at: new Date().toISOString(),
         human_verdict: selected.value,
         human_reason: reason,
-        replay_command: "D:\\\\android-gerrit-stability-review\\\\.venv\\\\Scripts\\\\python.exe pilot_runner.py --draft " + safeName
+        replay_command: {_safe_json_for_script(replay_prefix)} + safeName
       }};
 
       try {{
@@ -461,7 +501,7 @@ def build_review_html(run_result: Dict[str, Any], output_path: Path) -> Path:
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
 
-      statusEl.innerHTML = '<span class="pill pill-pass">已触发回归草稿下载：<code>' + safeName + '</code>（亦可通过上方预览复制或使用 CLI 复跑）</span>';
+      statusEl.innerHTML = '<span class="pill pill-pass">已触发回归草稿下载：<code>' + safeName + '</code>（在下载目录打开 PowerShell，执行预览中的 replay_command 复跑）</span>';
     }}
 
     restoreSavedReviews();

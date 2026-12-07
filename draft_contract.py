@@ -16,11 +16,15 @@ def draft_template(meta, sample, diagnosis):
     }
 
 
-def validate_replay(draft, samples):
+def validate_draft(draft):
     schema = json.loads(Path(__file__).with_name("draft.schema.json").read_text(encoding="utf-8"))
     errors = list(Draft202012Validator(schema).iter_errors(draft))
     if errors:
         raise ValueError(errors[0].message)
+
+
+def validate_replay(draft, samples):
+    validate_draft(draft)
     sample = next((s for s in samples if s["scenario_id"] == draft["scenario_id"]), None)
     if sample is None or sample["source_sha256"] != draft["source_sha256"]:
         raise ValueError("场景或源码 SHA-256 不匹配")

@@ -297,6 +297,7 @@ def test_replay_validates_identity_and_changes(tmp_path, block_outbound_network)
     draft["expected"]["expected_line"] += 1
     assert replay() == 0 and metadata()["evaluation"] == "new_evaluation"
     assert metadata()["human_verdict"] is None and metadata()["human_reason"] is None
+    assert "新评测且不自动带入原人工结论" in (tmp_path / "review.html").read_text(encoding="utf8")
     draft["source_sha256"] = "0" * 64
     assert replay() == 2
     draft["scenario_id"] = "VARIANT-POS"
@@ -348,6 +349,7 @@ def test_b25_cutoff_persists_evidence(tmp_path, monkeypatch, gate):
     assert finding["review_status"] == "insufficient_evidence"
     assert finding["evidence_refs"] == b2["raw_findings"][0]["evidence_refs"]
     assert record["stages"]["b2a_adversarial"]["status_label"] == "B2.5 截断"
+    assert test_assistant.diagnose_run_record(record)["first_divergence_stage"] == "B2_5_EVIDENCE_GATE"
 
 
 def test_b4_error_preserves_completed_b2a(tmp_path, monkeypatch):
@@ -360,8 +362,99 @@ def test_b4_error_preserves_completed_b2a(tmp_path, monkeypatch):
     code, result = pilot_runner.run_pilot(pilot_runner.DEFAULT_REPO_ROOT, tmp_path, scenario="VARIANT-POS")
     record, = result["scenarios"]
     assert code == 2 and "B4 regression probe" in record["evidence_error"]
+    diagnosis = test_assistant.diagnose_run_record(record)
+    assert diagnosis["first_divergence_stage"] == "B4_GATE" and "证据不足" in diagnosis["suggested_action"]
     assert record["stage_events"]["B4_GATE"]["state"] == "error"
     assert record["stage_events"]["B2A_ADVERSARIAL"]["state"] == "completed"
     b2a = record["stages"]["b2a_adversarial"]
     assert b2a["triggered"] and b2a["call_count"] == 1 and b2a["proofs"]
     assert b2a["status_label"] == "已触发"
+
+
+def test_diagnoses_target_despite_unrelated_confirmation(tmp_path):
+    from copy import deepcopy
+    _, result = pilot_runner.run_pilot(pilot_runner.DEFAULT_REPO_ROOT, tmp_path, fault="b2a_false_reject")
+    pos, neg = result["scenarios"]
+    b2a = pos["stages"]["b2a_adversarial"]
+    unrelated = deepcopy(b2a["proofs"][0])
+    unrelated["verdict"] = "CONFIRMED"
+    unrelated["result_finding"]["evidence_refs"][0]["line"] += 1
+    b2a["proofs"].append(unrelated)
+    b2a["confirmed_count"] += 1
+    assert test_assistant.diagnose_run_record(pos)["first_divergence_stage"] == "B2A_ADVERSARIAL"
+    summary = test_assistant.diagnose_run_record(neg)["one_line_summary"]
+    assert "0 候选" in summary and "6 项" in summary and "BLOCKED" in summary and "PASS" not in summary
+    del neg["stage_events"]["B2_SCREENING"]
+    assert test_assistant.diagnose_run_record(neg)["first_divergence_stage"] == "B2_SCREENING"
+
+
+def test_page_preserves_record_and_escapes_untrusted_text(tmp_path):
+    import re
+    from review_builder import build_review_html
+    _, result = pilot_runner.run_pilot(pilot_runner.DEFAULT_REPO_ROOT, tmp_path)
+    record = result["scenarios"][0]
+    malicious = "</script><script>alert(1)</script>"
+    record["expected"]["business_expectation"] = malicious
+    record["assertions"][0]["status"] = "insufficient"
+    record["assertions"][0]["detail"] = malicious
+    record["evidence_error"] = malicious
+    page = tmp_path / "review.html"
+    build_review_html(result, page)
+    markup = page.read_text(encoding="utf8")
+    assert malicious not in markup
+    embedded = re.search(r'<script type="application/json" id="run-result">(.*?)</script>', markup, re.S)
+    assert json.loads(embedded[1]) == result
+    assert "证据不足 / 运行异常" in markup and "&lt;script&gt;" in markup
+    assert '<details class="raw-record"><summary>查看原始阶段记录' in markup
+    assert "proof.final_grade=" in markup and "锁四后 result_finding 有效等级=" in markup
+    assert "试点断言<br>" in markup and "B4 发布门禁<br>" in markup
+    for item in record["stages"]["b4_gate"]["items"]:
+        assert f"<td>{item['name']}</td><td>{item['status']}</td><td>{item['source']}</td>" in markup
+
+
+def test_installed_edge_download_matches_cli_and_replays(tmp_path):
+    import subprocess
+    from jsonschema import validate
+    source = tmp_path / "source"
+    code, result = pilot_runner.run_pilot(pilot_runner.DEFAULT_REPO_ROOT, source, fault="b2a_false_reject")
+    assert code == 1
+    subprocess.run(["node", str(PILOT_DIR / "tests/edge_review.mjs"), str(tmp_path)], check=True, timeout=60)
+    observation = json.loads((tmp_path / "edge-observation.json").read_text(encoding="utf8"))
+    downloaded = Path(observation["download"])
+    browser = json.loads(downloaded.read_text(encoding="utf8"))
+    schema = json.loads((PILOT_DIR / "draft.schema.json").read_text(encoding="utf8"))
+    sid = result["scenarios"][0]["scenario_id"]
+    cli_path = tmp_path / "cli.json"
+    assert test_assistant.main(["save-draft", "--input", str(source / "run_result.json"),
+                                "--scenario", sid, "--verdict", "不通过", "--reason", "目标 CR-1 在 B2A 被错误推翻",
+                                "--output", str(cli_path)]) == 0
+    cli = json.loads(cli_path.read_text(encoding="utf8"))
+    for draft in (browser, cli):
+        validate(draft, schema)
+    assert browser.keys() == cli.keys()
+    assert all(browser[k] == cli[k] for k in cli if k not in ("created_at", "replay_command"))
+    replay_dir = tmp_path / "replay"
+    assert pilot_runner.main(["--draft", str(downloaded), "--output-dir", str(replay_dir)]) == 1
+    replay = json.loads((replay_dir / "run_result.json").read_text(encoding="utf8"))
+    assert replay["metadata"]["fault_mode"] == "b2a_false_reject"
+    assert replay["scenarios"][0]["scenario_id"] == sid
+    assert replay["scenarios"][0]["assertions"] == result["scenarios"][0]["assertions"]
+
+
+def test_insufficient_assertion_and_assistant_cli(tmp_path, monkeypatch, capsys):
+    def disabled(*args):
+        pytest.fail("disabled assistant invoked")
+    monkeypatch.setattr(pilot_runner, "diagnose_run_record", disabled)
+    code, result = pilot_runner.run_pilot(pilot_runner.DEFAULT_REPO_ROOT, tmp_path, with_assistant=False)
+    assert code == 0
+    assert test_assistant.main(["pre-run"]) == 0
+    assert test_assistant.main(["post-run", "--input", str(tmp_path / "run_result.json")]) == 0
+    capsys.readouterr()
+    record = result["scenarios"][0]
+    record["assertions"][2]["status"] = "insufficient"
+    diagnosis = test_assistant.diagnose_run_record(record)
+    assert diagnosis["first_divergence_stage"] == "B2A_ADVERSARIAL"
+    assert "证据不足" in diagnosis["suggested_action"]
+    from review_builder import build_review_html
+    page = build_review_html(result, tmp_path / "insufficient.html")
+    assert "证据不足 / 运行异常" in page.read_text(encoding="utf8")

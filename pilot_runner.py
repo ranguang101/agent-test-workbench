@@ -839,7 +839,6 @@ def run_pilot(
             "known_unverified_points": [
                 "首轮未连接真实大模型端点，真实模型的推理质量、同构偏差与运行方差尚未验证；",
                 "当前仅运行极简公开变体对（VARIANT-POS + GUARDED-NEG），不能据此断言 B2A 整体增益；",
-                "一页复核 HTML 已做离线模板与字段校验，但人工浏览器交互点击下载草稿行为未在真浏览器自动化点测（草稿复跑已通过 CLI 实测验证）。",
             ],
         },
         "scenarios": records,
