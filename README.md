@@ -1,81 +1,68 @@
-# Agent 测试工作台（agent-test-workbench）
+# 稳定性推演测试工作台 · 一期
 
-**人在回路的 Agent 测试工作台（Human-in-the-Loop Agent Testing Workbench）**，目标是以“确定性取证 + 少量硬断言 + 按需测试助手 + 一页低负荷人工复核”闭环验证专业 Agent 的真实认知与行动可靠性，防范“同源共谋绿灯”。
+使用公开 AndroidX 正负样本对运行稳定性推演，沿 B1.5 分诊、B2 初筛与证据门、B2A 反证和 B4 发布门禁定位首次偏离。在复核页核对源码、断言和阶段记录后，可填写人工判定并下载草稿复跑。[基线复核页](evidence/phase1/baseline/review.html) · [一期实施方案](docs/稳定性推演测试工作台一期实施方案.md)
 
-当前首个试点靶标为本地被动型稳定性推演系统 `D:\android-gerrit-stability-review`（只读接入其管线与公开变体样本对，不改原仓源码与数据库）。
+## 文件与证据
 
----
+| 路径 | 用途 |
+|---|---|
+| `pilot_runner.py` | 挂接原仓调度，生成每次运行的 `run_result.json` 和自包含 `review.html` |
+| `review_builder.py`、`test_assistant.py` | 离线复核页、跑前提示、跑后诊断与人工草稿导出 |
+| `draft_contract.py`、`draft.schema.json` | 浏览器与 CLI 共用的草稿契约与复跑校验 |
+| `pyproject.toml`、`tests/test_pilot_workbench.py` | 项目配置与开发回归测试 |
+| `tests/edge_review.mjs` | 用 Node.js 22+ 驱动本机 Edge，实际展开页面、点选判定并下载草稿 |
+| `docs/`、`reference/pilot-codex/` | 方案、试点报告与选型参考 |
+| `evidence/phase1/`、`SHA256SUMS.txt` | 一期入选证据与按原始字节计算的 SHA-256 清单 |
+| `runs/` | 忽略的本地运行目录 |
 
-## 目录结构
+## 在 Windows PowerShell 复现
 
-```text
-D:\agent-test-workbench\
-├── .gitignore
-├── pyproject.toml
-├── README.md
-├── pilot_runner.py                 # 轻量 Python Runner（8阶段观测、离线替身、硬断言、坏行为注入、草稿复跑）
-├── review_builder.py               # 一页自包含本地复核 HTML 生成器（review.html）
-├── test_assistant.py               # 按需轻量测试助手（可选跑前提示、跑后偏离诊断、回归草稿导出）
-├── tests\
-│   └── test_pilot_workbench.py     # 开发自测套件
-├── docs\
-│   ├── 人在回路Agent测试工作台MVP方案-v0.2.md
-│   ├── 稳定性推演测试工作台一期实施方案.md
-│   └── PILOT_ANTIGRAVITY_REPORT.md # 迁移前的反重力离线试点交付报告存档
-└── reference\
-    └── pilot-codex\                # 双边选型参考：Codex 离线试点源码与校验清单
-```
-
-> **历史档案与下一步一期边界**：
-> - 本项目当前代码基线为反重力离线试点版；融合 Codex 与反重力双方优点的一期规划见 [稳定性推演测试工作台一期实施方案.md](docs/稳定性推演测试工作台一期实施方案.md)，待负责人确认后启动一期整合开发。
-> - 原始多方讨论记录、双实现完整实跑产物与原交付校验哈希继续只读留存于 `C:\Users\admin\Desktop\aioutput\agent讨论`。
-
----
-
-## 快速运行（D 盘工程根目录）
-
-当前共享复用被测仓已有的 Python 3.11 虚拟环境（`D:\android-gerrit-stability-review\.venv\Scripts\python.exe`），可通过环境变量 `STABILITY_REPO_ROOT` 覆写只读原仓路径（默认 `D:\android-gerrit-stability-review`）。
+以下命令从项目根目录执行。开发自测包含真实 Edge 下载，封板时为 26 项通过，退出码 0。每个外部命令的退出码可用 `$LASTEXITCODE` 查看。
 
 ```powershell
+Set-Location D:\agent-test-workbench
 $PY = "D:\android-gerrit-stability-review\.venv\Scripts\python.exe"
-$ROOT = "D:\agent-test-workbench"
+$env:PYTHONDONTWRITEBYTECODE = "1"
+$env:EDGE_PATH = "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"
+& $PY -X utf8 -m pytest -q D:\agent-test-workbench\tests
+& $PY -X utf8 pilot_runner.py --output-dir runs/baseline
+& $PY -X utf8 pilot_runner.py --no-assistant --output-dir runs/baseline_no_assistant
+
+foreach ($fault in "b2_miss_positive","b2a_false_reject","neg_false_positive") {
+    & $PY -X utf8 pilot_runner.py --fault $fault --output-dir "runs/fault_$fault"
+}
 ```
 
-### 1. 运行开发自测全集（预计返回 exit 0）
+两次基线预期返回 0。三个故障各返回 1，首个偏离分别是 B2 漏掉正例、B2A 错误推翻正例、B2 为负例产生原始目标候选。负例误报随后被 B2A 判为 `REJECTED`，原仓锁四保留 `low/needs_review` 交人工复核。
+
+### 用真实 Edge 下载并复跑
+
 ```powershell
-& $PY -m pytest -q "$ROOT\tests\test_pilot_workbench.py"
+$edgeRun = "runs/edge_check"
+& $PY -X utf8 pilot_runner.py --fault b2a_false_reject --output-dir "$edgeRun/source"
+node tests/edge_review.mjs $edgeRun
+$draft = (Get-Content -Raw -Encoding utf8 "$edgeRun/edge-observation.json" | ConvertFrom-Json).download
+& $PY -X utf8 pilot_runner.py --draft $draft --output-dir "$edgeRun/replay"
 ```
 
-### 2. 运行基线样本对（`VARIANT-POS` + `GUARDED-NEG`，返回 exit 0）
+原运行、浏览器检查和复跑预期依次返回 1、0、1。入选套件保留浏览器实际下载的原始字节，以及原运行和复跑各自的 JSON 与 HTML。[浏览器观察记录](evidence/phase1/browser_draft_replay/edge-observation.json) · [下载草稿](evidence/phase1/browser_draft_replay/downloaded_draft.json) · [复跑结果](evidence/phase1/browser_draft_replay/replay/run_result.json)
+
+### 使用助手与检查拒连
+
 ```powershell
-& $PY "$ROOT\pilot_runner.py" --output-dir "$ROOT\runs\baseline"
-```
-产物写入 `D:\agent-test-workbench\runs\baseline\`（已被 `.gitignore` 忽略），包含 `run_result.json` 与可直接双击离线打开的 `review.html`。
-
-### 3. 演示坏行为变红自检（返回 exit 1）
-```powershell
-& $PY "$ROOT\pilot_runner.py" --fault b2a_false_reject --output-dir "$ROOT\runs\fault_b2a_false_reject"
-```
-支持三类人工可触发坏行为：`b2a_false_reject`（B2A 错误洗白正例）、`b2_miss_positive`（B2 初筛漏报正例）、`neg_false_positive`（负例误报穿透）。
-
-### 4. 按需助手诊断、导出回归草稿与复跑复现
-```powershell
-# 跑前边界提醒 / 跑后诊断
-& $PY "$ROOT\test_assistant.py" pre-run
-& $PY "$ROOT\test_assistant.py" post-run --input "$ROOT\runs\fault_b2a_false_reject\run_result.json"
-
-# 导出人工裁决回归草稿并复跑复现（预计返回 exit 1）
-& $PY "$ROOT\test_assistant.py" save-draft `
-  --input "$ROOT\runs\fault_b2a_false_reject\run_result.json" `
-  --scenario "OSS-ANDROIDX-SHARED-TRANSITION-001-VARIANT-POS" `
-  --verdict "不通过" `
-  --reason "B2A 错误洗白正例 CR-1 导致高危未阻断" `
-  --output "$ROOT\runs\draft_replay\draft_b2a_false_reject.json"
-
-& $PY "$ROOT\pilot_runner.py" --draft "$ROOT\runs\draft_replay\draft_b2a_false_reject.json" --output-dir "$ROOT\runs\draft_replay"
+$inputRun = "runs/fault_b2a_false_reject/run_result.json"
+& $PY -X utf8 test_assistant.py pre-run
+& $PY -X utf8 test_assistant.py post-run --input $inputRun
+& $PY -X utf8 test_assistant.py save-draft --input $inputRun --scenario OSS-ANDROIDX-SHARED-TRANSITION-001-VARIANT-POS --verdict 不通过 --reason "目标 CR-1 被错误推翻" --output runs/cli_draft.json
+& $PY -X utf8 pilot_runner.py --mode real
 ```
 
-### 5. 无助手独立运行（验证测试助手非阻塞，返回 exit 0）
-```powershell
-& $PY "$ROOT\pilot_runner.py" --no-assistant --output-dir "$ROOT\runs\baseline_no_assistant"
-```
+前三条返回 0。最后一条拒绝非离线模式，返回 2。Runner 的 **0** 表示试点断言全过，**1** 表示至少一条试点断言失败，**2** 表示输入或模式无效、阶段运行异常或关键证据不足。
+
+## 如何解读结果
+
+B4 的 `strong_selfcheck` 为实际计算。`knowledge_archive`、`hotspot_files`、`antipatterns`、`metrics_json`、`cross_version`、`sqlite_synced` 均标为「前提未提供」。最终 `BLOCKED` 不单独作为高危阻断生效证明；核对目标规则、证据行、反证凭证与锁四后的有效等级。
+
+一期只检验这对公开样本的离线取证和人工复跑链路。简化替身对守卫条件顺序敏感，结果不能外推为真实模型质量。二期真实端点接入位置为 `pilot_runner.py` 的 `create_providers`，须单独授权。靶标原仓 `D:\android-gerrit-stability-review` 的源码及数据库只读；双实现和讨论原件只读留存于 `C:\Users\admin\Desktop\aioutput\agent讨论`。
+
+校验入选证据时按 [SHA256SUMS.txt](SHA256SUMS.txt) 所列相对路径读取原始文件字节。重新检出用于验签的副本时请关闭 Git 自动换行转换，例如克隆时使用 `git -c core.autocrlf=false clone`。再次运行会产生新的时间戳、调用耗时与下载路径，建议写入 `runs/`。

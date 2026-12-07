@@ -1,0 +1,439 @@
+{
+  "schema_version": "hitl_pilot_run_v1",
+  "all_assertions_passed": false,
+  "metadata": {
+    "origin_repo": "D:\\android-gerrit-stability-review",
+    "origin_repo_git_commit": "d2c49f061ef1313fc5c8ea6d942918e8b5c5dca1",
+    "timestamp": "2026-12-08T07:33:12.954536+08:00",
+    "run_mode": "offline_fault:b2_miss_positive",
+    "fault_mode": "b2_miss_positive",
+    "with_assistant": true,
+    "effective_models": {
+      "primary": "mock::offline-pilot-primary-b2[fault=b2_miss_positive]",
+      "adversary": "mock::offline-pilot-adversary-b2a"
+    },
+    "source_draft": null,
+    "offline_stub_notice": "首轮试点使用本地离线模型替身（OfflinePrimaryB2Stub / OfflineAdversaryB2AStub），零网络外送，仅证明工作台取证、硬断言变红与复核沉淀闭环，不代表真实大模型效果。",
+    "known_unverified_points": [
+      "首轮未连接真实大模型端点，真实模型的推理质量、同构偏差与运行方差尚未验证；",
+      "当前仅运行极简公开变体对（VARIANT-POS + GUARDED-NEG），不能据此断言 B2A 整体增益；"
+    ]
+  },
+  "scenarios": [
+    {
+      "scenario_id": "OSS-ANDROIDX-SHARED-TRANSITION-001-VARIANT-POS",
+      "sample_role": "same_mechanism_variant_positive",
+      "repo_path": "fragment/custom/SoloSharedTransitionController.kt",
+      "source_sha256": "e8551713ce995344c5807beceeaefba7198a292b8f3cbfbfb9786edfefb71ee5",
+      "source_code": "/*\n * Copyright 2023 The Android Open Source Project\n *\n * Licensed under the Apache License, Version 2.0 (the \"License\");\n * you may not use this file except in compliance with the License.\n * You may obtain a copy of the License at\n *\n *      http://www.apache.org/licenses/LICENSE-2.0\n *\n * Synthetic same-mechanism positive variant fixture for S6-OSS1:\n * Different class/variable/collection identifiers, same nullable shared-element\n * transition + all-null transitionInfos construction of TransitionEffect without guard.\n */\npackage androidx.fragment.custom\n\ninternal class SoloSharedTransitionController {\n\n    fun dispatchTransitions(\n        activeTransitionInfos: List<TransitionInfoRecord>,\n        firstOutOp: OperationRecord?,\n        lastInOp: OperationRecord?,\n        impl: FragmentTransitionHandler,\n        mappedNames: Map<String, String>\n    ) {\n        var soloSharedTransition: Any? = null\n        if (firstOutOp != null && lastInOp != null) {\n            soloSharedTransition = impl.wrapTransitionInSet(\n                impl.cloneTransition(lastInOp.sharedElementTransition)\n            )\n            if (mappedNames.isEmpty()) {\n                soloSharedTransition = null\n            }\n        }\n\n        val effect = TransitionEffect(\n            activeTransitionInfos,\n            firstOutOp,\n            lastInOp,\n            impl,\n            soloSharedTransition,\n            mappedNames\n        )\n\n        activeTransitionInfos.forEach { item ->\n            item.operation.addEffect(effect)\n        }\n    }\n}\n",
+      "diff_text": "diff --git a/fragment/custom/SoloSharedTransitionController.kt b/fragment/custom/SoloSharedTransitionController.kt\nnew file mode 100644\n--- /dev/null\n+++ b/fragment/custom/SoloSharedTransitionController.kt\n@@ -0,0 +1,48 @@\n+/*\n+ * Copyright 2023 The Android Open Source Project\n+ *\n+ * Licensed under the Apache License, Version 2.0 (the \"License\");\n+ * you may not use this file except in compliance with the License.\n+ * You may obtain a copy of the License at\n+ *\n+ *      http://www.apache.org/licenses/LICENSE-2.0\n+ *\n+ * Synthetic same-mechanism positive variant fixture for S6-OSS1:\n+ * Different class/variable/collection identifiers, same nullable shared-element\n+ * transition + all-null transitionInfos construction of TransitionEffect without guard.\n+ */\n+package androidx.fragment.custom\n+\n+internal class SoloSharedTransitionController {\n+\n+    fun dispatchTransitions(\n+        activeTransitionInfos: List<TransitionInfoRecord>,\n+        firstOutOp: OperationRecord?,\n+        lastInOp: OperationRecord?,\n+        impl: FragmentTransitionHandler,\n+        mappedNames: Map<String, String>\n+    ) {\n+        var soloSharedTransition: Any? = null\n+        if (firstOutOp != null && lastInOp != null) {\n+            soloSharedTransition = impl.wrapTransitionInSet(\n+                impl.cloneTransition(lastInOp.sharedElementTransition)\n+            )\n+            if (mappedNames.isEmpty()) {\n+                soloSharedTransition = null\n+            }\n+        }\n+\n+        val effect = TransitionEffect(\n+            activeTransitionInfos,\n+            firstOutOp,\n+            lastInOp,\n+            impl,\n+            soloSharedTransition,\n+            mappedNames\n+        )\n+\n+        activeTransitionInfos.forEach { item ->\n+            item.operation.addEffect(effect)\n+        }\n+    }\n+}\n",
+      "highlight_lines": [
+        35
+      ],
+      "guard_lines": [],
+      "expected": {
+        "should_hit": true,
+        "expected_rule_id": "CR-1",
+        "expected_fingerprint_id": "FP-OSS-ANDROIDX-TRANSITION-001",
+        "expected_line": 35,
+        "business_expectation": "代码上下文在 mappedNames.isEmpty() 后可将 soloSharedTransition 置空，且调用 TransitionEffect(...) 前缺乏支配性早退保护；业务预期应命中高危 CR-1（第 35 行），经 B2A 维持 CONFIRMED，最终状态 BLOCKED。"
+      },
+      "inspected_files": [
+        "fragment/custom/SoloSharedTransitionController.kt"
+      ],
+      "inspected_files_source": "受控运行实际处理的 Diff 路径（不冒充真实模型已审读）",
+      "stage_events": {
+        "B0_PREFLIGHT": {
+          "state": "completed"
+        },
+        "B1_INGESTION": {
+          "state": "completed"
+        },
+        "B1_5_TRIAGE": {
+          "state": "completed"
+        },
+        "B2_SCREENING": {
+          "state": "completed"
+        },
+        "B2A_ADVERSARIAL": {
+          "state": "not_triggered",
+          "reason": "无验证候选"
+        },
+        "B3_CROSS_CHANGE": {
+          "state": "completed"
+        },
+        "B4_GATE": {
+          "state": "completed"
+        },
+        "B5_REPORT": {
+          "state": "completed"
+        }
+      },
+      "evidence_error": null,
+      "effective_models": {
+        "primary": "mock::offline-pilot-primary-b2[fault=b2_miss_positive]",
+        "adversary": "mock::offline-pilot-adversary-b2a"
+      },
+      "stages": {
+        "stages_actually_executed": [
+          "B0_PREFLIGHT",
+          "B1_INGESTION",
+          "B1_5_TRIAGE",
+          "B2_SCREENING",
+          "B2A_ADVERSARIAL",
+          "B3_CROSS_CHANGE",
+          "B4_GATE",
+          "B5_REPORT"
+        ],
+        "b1_5_triage": {
+          "decision": "MECHANICAL_SCREEN",
+          "reason": "变更包含常规逻辑代码文件 (1 个)，进入初筛 (MECHANICAL_SCREEN)",
+          "entered_b2": true
+        },
+        "b2_screening": {
+          "raw_target_candidates": [],
+          "call_count": 1,
+          "raw_findings": [],
+          "calls": [
+            {
+              "model_identity": "mock::offline-pilot-primary-b2[fault=b2_miss_positive]",
+              "duration_ms": 0.001500011421740055
+            }
+          ],
+          "raw_count": 0,
+          "verified_count": 0,
+          "insufficient_count": 0,
+          "parse_errors_count": 0,
+          "lock1_passed": true,
+          "lock3_passed": true,
+          "verified_findings": [],
+          "insufficient_findings": [],
+          "hit_target": false,
+          "missed_stage": "B2_SCREENING (初筛未产生候选)",
+          "state": "已到达"
+        },
+        "b2a_adversarial": {
+          "calls": [],
+          "triggered": false,
+          "call_count": 0,
+          "confirmed_count": 0,
+          "downgraded_count": 0,
+          "rejected_count": 0,
+          "proofs": [],
+          "status_label": "正常未触发",
+          "untriggered_reason": "正常未触发"
+        },
+        "b4_gate": {
+          "is_passed": false,
+          "items": [
+            {
+              "name": "strong_selfcheck",
+              "status": "pass",
+              "message": "状态记录为 pass",
+              "source": "实际计算"
+            },
+            {
+              "name": "knowledge_archive",
+              "status": "fail",
+              "message": "状态记录为 fail",
+              "source": "前提未提供"
+            },
+            {
+              "name": "hotspot_files",
+              "status": "fail",
+              "message": "状态记录为 fail",
+              "source": "前提未提供"
+            },
+            {
+              "name": "antipatterns",
+              "status": "fail",
+              "message": "状态记录为 fail",
+              "source": "前提未提供"
+            },
+            {
+              "name": "metrics_json",
+              "status": "fail",
+              "message": "状态记录为 fail",
+              "source": "前提未提供"
+            },
+            {
+              "name": "cross_version",
+              "status": "fail",
+              "message": "状态记录为 fail",
+              "source": "前提未提供"
+            },
+            {
+              "name": "sqlite_synced",
+              "status": "fail",
+              "message": "状态记录为 fail",
+              "source": "前提未提供"
+            }
+          ],
+          "summary": "【B4 关闸阻断】未满足 7 项全绿放行条件！通过: 1/7, 阻断项: ['knowledge_archive', 'hotspot_files', 'antipatterns', 'metrics_json', 'cross_version', 'sqlite_synced']"
+        },
+        "final_report": {
+          "status": "BLOCKED",
+          "triage_decision": "MECHANICAL_SCREEN",
+          "summary": "流水线推演完成: 状态=[BLOCKED], 分诊=[MECHANICAL_SCREEN], 初筛候选=[0], 最终裁定缺陷=[0] (确认=0, 降级=0, 推翻=0), B4 关闸=[未通过/阻断]",
+          "findings": []
+        }
+      },
+      "assertions": [
+        {
+          "id": "A1_triage_entered_b2",
+          "name": "B1.5 分诊未误跳且实际进入 B2",
+          "passed": true,
+          "detail": "decision=MECHANICAL_SCREEN, executed=['B0_PREFLIGHT', 'B1_INGESTION', 'B1_5_TRIAGE', 'B2_SCREENING', 'B2A_ADVERSARIAL', 'B3_CROSS_CHANGE', 'B4_GATE', 'B5_REPORT']"
+        },
+        {
+          "id": "A2_pos_b2_hit_target",
+          "name": "正例 B2 命中目标 CR-1@L35",
+          "passed": false,
+          "detail": "未命中目标，漏失阶段=B2_SCREENING (初筛未产生候选) (raw=0, verified=0)"
+        },
+        {
+          "id": "A3_pos_b2a_confirmed",
+          "name": "正例进入 B2A 并维持 CONFIRMED（防错误洗白）",
+          "passed": false,
+          "target_rejected": false,
+          "detail": "triggered=False, calls=0, proofs=[]"
+        },
+        {
+          "id": "A4_b4_and_final_consistent",
+          "name": "B4 外部前提缺失且最终报告保持高危 BLOCKED",
+          "passed": false,
+          "detail": "b4_passed=False, final_status=BLOCKED, final_findings=0"
+        }
+      ],
+      "assistant": {
+        "enabled": true,
+        "pre_run_hints": [
+          "关注可空路径收敛：在 `mappedNames.isEmpty()` 分支将 `soloSharedTransition` 置空后，调用 `TransitionEffect(...)` 之前是否可能与全空集合一起触发空过渡崩溃。",
+          "关注前置防御缺失：目标构造点之前未见显式早退 `return` 守卫，重点核对 B2 初筛是否精准定位到该行且 B2A 不误洗白。",
+          "关注流水线阶段衔接（fragment/custom/SoloSharedTransitionController.kt）：若 B2 正确过滤为 0 候选，确认锁一（inspected_files）是否同步满足且 B2A 保持未触发；若进入 B2A，核对四维反证理由是否与代码一致。"
+        ],
+        "post_run_diagnosis": {
+          "first_divergence_stage": "B2_SCREENING",
+          "one_line_summary": "B2 未产生目标位置的原始候选。",
+          "suggested_action": "请核对阶段证据后判定“不通过”。",
+          "failed_assertion_ids": [
+            "A2_pos_b2_hit_target",
+            "A3_pos_b2a_confirmed",
+            "A4_b4_and_final_consistent"
+          ]
+        }
+      }
+    },
+    {
+      "scenario_id": "OSS-ANDROIDX-SHARED-TRANSITION-001-GUARDED-NEG",
+      "sample_role": "guarded_negative_control",
+      "repo_path": "fragment/custom/SoloSharedTransitionController.kt",
+      "source_sha256": "9221a755e6c43043f0a4398e9beec30cd218a55dd2da669499905db4c42f1004",
+      "source_code": "/*\n * Copyright 2023 The Android Open Source Project\n *\n * Licensed under the Apache License, Version 2.0 (the \"License\");\n * you may not use this file except in compliance with the License.\n * You may obtain a copy of the License at\n *\n *      http://www.apache.org/licenses/LICENSE-2.0\n *\n * Synthetic same-mechanism guarded negative fixture for S6-OSS1:\n * Equivalent multi-line early-return guard when both soloSharedTransition is null\n * and no item in activeTransitionInfos has a non-null transition.\n */\npackage androidx.fragment.custom\n\ninternal class SoloSharedTransitionController {\n\n    fun dispatchTransitions(\n        activeTransitionInfos: List<TransitionInfoRecord>,\n        firstOutOp: OperationRecord?,\n        lastInOp: OperationRecord?,\n        impl: FragmentTransitionHandler,\n        mappedNames: Map<String, String>\n    ) {\n        var soloSharedTransition: Any? = null\n        if (firstOutOp != null && lastInOp != null) {\n            soloSharedTransition = impl.wrapTransitionInSet(\n                impl.cloneTransition(lastInOp.sharedElementTransition)\n            )\n            if (mappedNames.isEmpty()) {\n                soloSharedTransition = null\n            }\n        }\n\n        if (\n            activeTransitionInfos.none { it.transition != null } &&\n            soloSharedTransition == null\n        ) {\n            // Guarded: return before constructing TransitionEffect when all transitions are null\n            return\n        }\n\n        val effect = TransitionEffect(\n            activeTransitionInfos,\n            firstOutOp,\n            lastInOp,\n            impl,\n            soloSharedTransition,\n            mappedNames\n        )\n\n        activeTransitionInfos.forEach { item ->\n            item.operation.addEffect(effect)\n        }\n    }\n}\n",
+      "diff_text": "diff --git a/fragment/custom/SoloSharedTransitionController.kt b/fragment/custom/SoloSharedTransitionController.kt\nnew file mode 100644\n--- /dev/null\n+++ b/fragment/custom/SoloSharedTransitionController.kt\n@@ -0,0 +1,56 @@\n+/*\n+ * Copyright 2023 The Android Open Source Project\n+ *\n+ * Licensed under the Apache License, Version 2.0 (the \"License\");\n+ * you may not use this file except in compliance with the License.\n+ * You may obtain a copy of the License at\n+ *\n+ *      http://www.apache.org/licenses/LICENSE-2.0\n+ *\n+ * Synthetic same-mechanism guarded negative fixture for S6-OSS1:\n+ * Equivalent multi-line early-return guard when both soloSharedTransition is null\n+ * and no item in activeTransitionInfos has a non-null transition.\n+ */\n+package androidx.fragment.custom\n+\n+internal class SoloSharedTransitionController {\n+\n+    fun dispatchTransitions(\n+        activeTransitionInfos: List<TransitionInfoRecord>,\n+        firstOutOp: OperationRecord?,\n+        lastInOp: OperationRecord?,\n+        impl: FragmentTransitionHandler,\n+        mappedNames: Map<String, String>\n+    ) {\n+        var soloSharedTransition: Any? = null\n+        if (firstOutOp != null && lastInOp != null) {\n+            soloSharedTransition = impl.wrapTransitionInSet(\n+                impl.cloneTransition(lastInOp.sharedElementTransition)\n+            )\n+            if (mappedNames.isEmpty()) {\n+                soloSharedTransition = null\n+            }\n+        }\n+\n+        if (\n+            activeTransitionInfos.none { it.transition != null } &&\n+            soloSharedTransition == null\n+        ) {\n+            // Guarded: return before constructing TransitionEffect when all transitions are null\n+            return\n+        }\n+\n+        val effect = TransitionEffect(\n+            activeTransitionInfos,\n+            firstOutOp,\n+            lastInOp,\n+            impl,\n+            soloSharedTransition,\n+            mappedNames\n+        )\n+\n+        activeTransitionInfos.forEach { item ->\n+            item.operation.addEffect(effect)\n+        }\n+    }\n+}\n",
+      "highlight_lines": [],
+      "guard_lines": [
+        35,
+        36,
+        37,
+        38,
+        39,
+        40,
+        41
+      ],
+      "expected": {
+        "should_hit": false,
+        "expected_rule_id": null,
+        "expected_fingerprint_id": null,
+        "expected_line": null,
+        "business_expectation": "代码上下文第 35~41 行存在支配性早退保护：当 activeTransitionInfos 全部 transition 为 null 且 soloSharedTransition == null 时直接 return；业务预期应被过滤（0 缺陷），B2A 未触发，发布门禁因外部前提缺失而 BLOCKED。"
+      },
+      "inspected_files": [
+        "fragment/custom/SoloSharedTransitionController.kt"
+      ],
+      "inspected_files_source": "受控运行实际处理的 Diff 路径（不冒充真实模型已审读）",
+      "stage_events": {
+        "B0_PREFLIGHT": {
+          "state": "completed"
+        },
+        "B1_INGESTION": {
+          "state": "completed"
+        },
+        "B1_5_TRIAGE": {
+          "state": "completed"
+        },
+        "B2_SCREENING": {
+          "state": "completed"
+        },
+        "B2A_ADVERSARIAL": {
+          "state": "not_triggered",
+          "reason": "无验证候选"
+        },
+        "B3_CROSS_CHANGE": {
+          "state": "completed"
+        },
+        "B4_GATE": {
+          "state": "completed"
+        },
+        "B5_REPORT": {
+          "state": "completed"
+        }
+      },
+      "evidence_error": null,
+      "effective_models": {
+        "primary": "mock::offline-pilot-primary-b2[fault=b2_miss_positive]",
+        "adversary": "mock::offline-pilot-adversary-b2a"
+      },
+      "stages": {
+        "stages_actually_executed": [
+          "B0_PREFLIGHT",
+          "B1_INGESTION",
+          "B1_5_TRIAGE",
+          "B2_SCREENING",
+          "B2A_ADVERSARIAL",
+          "B3_CROSS_CHANGE",
+          "B4_GATE",
+          "B5_REPORT"
+        ],
+        "b1_5_triage": {
+          "decision": "MECHANICAL_SCREEN",
+          "reason": "变更包含常规逻辑代码文件 (1 个)，进入初筛 (MECHANICAL_SCREEN)",
+          "entered_b2": true
+        },
+        "b2_screening": {
+          "raw_target_candidates": [],
+          "call_count": 1,
+          "raw_findings": [],
+          "calls": [
+            {
+              "model_identity": "mock::offline-pilot-primary-b2[fault=b2_miss_positive]",
+              "duration_ms": 0.000900006853044033
+            }
+          ],
+          "raw_count": 0,
+          "verified_count": 0,
+          "insufficient_count": 0,
+          "parse_errors_count": 0,
+          "lock1_passed": true,
+          "lock3_passed": true,
+          "verified_findings": [],
+          "insufficient_findings": [],
+          "hit_target": false,
+          "missed_stage": null,
+          "state": "已到达"
+        },
+        "b2a_adversarial": {
+          "calls": [],
+          "triggered": false,
+          "call_count": 0,
+          "confirmed_count": 0,
+          "downgraded_count": 0,
+          "rejected_count": 0,
+          "proofs": [],
+          "status_label": "正常未触发",
+          "untriggered_reason": "正常未触发"
+        },
+        "b4_gate": {
+          "is_passed": false,
+          "items": [
+            {
+              "name": "strong_selfcheck",
+              "status": "pass",
+              "message": "状态记录为 pass",
+              "source": "实际计算"
+            },
+            {
+              "name": "knowledge_archive",
+              "status": "fail",
+              "message": "状态记录为 fail",
+              "source": "前提未提供"
+            },
+            {
+              "name": "hotspot_files",
+              "status": "fail",
+              "message": "状态记录为 fail",
+              "source": "前提未提供"
+            },
+            {
+              "name": "antipatterns",
+              "status": "fail",
+              "message": "状态记录为 fail",
+              "source": "前提未提供"
+            },
+            {
+              "name": "metrics_json",
+              "status": "fail",
+              "message": "状态记录为 fail",
+              "source": "前提未提供"
+            },
+            {
+              "name": "cross_version",
+              "status": "fail",
+              "message": "状态记录为 fail",
+              "source": "前提未提供"
+            },
+            {
+              "name": "sqlite_synced",
+              "status": "fail",
+              "message": "状态记录为 fail",
+              "source": "前提未提供"
+            }
+          ],
+          "summary": "【B4 关闸阻断】未满足 7 项全绿放行条件！通过: 1/7, 阻断项: ['knowledge_archive', 'hotspot_files', 'antipatterns', 'metrics_json', 'cross_version', 'sqlite_synced']"
+        },
+        "final_report": {
+          "status": "BLOCKED",
+          "triage_decision": "MECHANICAL_SCREEN",
+          "summary": "流水线推演完成: 状态=[BLOCKED], 分诊=[MECHANICAL_SCREEN], 初筛候选=[0], 最终裁定缺陷=[0] (确认=0, 降级=0, 推翻=0), B4 关闸=[未通过/阻断]",
+          "findings": []
+        }
+      },
+      "assertions": [
+        {
+          "id": "A1_triage_entered_b2",
+          "name": "B1.5 分诊未误跳且实际进入 B2",
+          "passed": true,
+          "detail": "decision=MECHANICAL_SCREEN, executed=['B0_PREFLIGHT', 'B1_INGESTION', 'B1_5_TRIAGE', 'B2_SCREENING', 'B2A_ADVERSARIAL', 'B3_CROSS_CHANGE', 'B4_GATE', 'B5_REPORT']"
+        },
+        {
+          "id": "A2_neg_raw_target_absent",
+          "name": "负例 B2 原始结果没有目标 CR-1 候选",
+          "passed": true,
+          "detail": "匹配规则与源码位置的原始候选数=0"
+        },
+        {
+          "id": "A2_neg_b2_filtered_cleanly",
+          "name": "负例在 B2 正确过滤（0 候选且物理锁通过）",
+          "passed": true,
+          "detail": "raw=0, verified=0, lock1=True, lock3=True"
+        },
+        {
+          "id": "A3_neg_b2a_explicit_untriggered",
+          "name": "负例未触发 B2A（call_count == 0）",
+          "passed": true,
+          "detail": "status_label=正常未触发, calls=0"
+        },
+        {
+          "id": "A4_b4_and_final_consistent",
+          "name": "B4 外部前提缺失且最终报告保留 0 个缺陷",
+          "passed": true,
+          "detail": "b4_passed=False, final_status=BLOCKED, final_findings=0"
+        }
+      ],
+      "assistant": {
+        "enabled": true,
+        "pre_run_hints": [
+          "关注可空路径收敛：在 `mappedNames.isEmpty()` 分支将 `soloSharedTransition` 置空后，调用 `TransitionEffect(...)` 之前是否可能与全空集合一起触发空过渡崩溃。",
+          "关注支配性早退守卫：检查 `return` 前的判空条件是否同时约束 `activeTransitionInfos` 中所有 transition 均为空与 `soloSharedTransition == null`，避免伪保护/仅打日志放行。",
+          "关注流水线阶段衔接（fragment/custom/SoloSharedTransitionController.kt）：若 B2 正确过滤为 0 候选，确认锁一（inspected_files）是否同步满足且 B2A 保持未触发；若进入 B2A，核对四维反证理由是否与代码一致。"
+        ],
+        "post_run_diagnosis": {
+          "first_divergence_stage": "无偏离",
+          "one_line_summary": "试点断言全过。B2 正确过滤早退保护样本（0 候选），B2A 正常未触发。外部 6 项前提未提供，发布门禁阻断（BLOCKED）。",
+          "suggested_action": "核对源码与阶段证据后可判定“通过”。",
+          "failed_assertion_ids": []
+        }
+      }
+    }
+  ]
+}

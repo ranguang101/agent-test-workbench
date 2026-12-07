@@ -1,0 +1,815 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>稳定性推演工作台 · 一页本地复核视图</title>
+  <style>
+    :root {
+      --bg: #f6f8fa; --card: #ffffff; --border: #d0d7de; --text: #1f2328; --muted: #59636e;
+      --pass-bg: #dafbe1; --pass-fg: #116329; --fail-bg: #ffebe9; --fail-fg: #cf222e;
+      --warn-bg: #fff8c5; --warn-fg: #9a6700; --info-bg: #ddf4ff; --info-fg: #0969da;
+      --neutral-bg: #eaeef2; --neutral-fg: #57606a;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 20px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif; background: var(--bg); color: var(--text); font-size: 14px; line-height: 1.5; }
+    code { background: #eff1f3; padding: 1px 5px; border-radius: 4px; font-family: Consolas, Monaco, monospace; font-size: 12.5px; }
+    .container { max-width: 1440px; margin: 0 auto; }
+    .banner { background: #fff8c5; border: 1px solid #d4a72c; border-radius: 8px; padding: 12px 16px; margin-bottom: 16px; }
+    .meta-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 14px; margin-bottom: 18px; }
+    .scenario-card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 18px; margin-bottom: 22px; }
+    .card-header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 1px solid var(--border); padding-bottom: 10px; margin-bottom: 14px; gap: 12px; }
+    .card-header h2 { margin: 0 0 4px 0; font-size: 17px; }
+    .meta-line, .muted { color: var(--muted); font-size: 12.5px; }
+    .grid-two { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    @media (max-width: 1024px) { .grid-two { grid-template-columns: 1fr; } }
+    .panel { border: 1px solid var(--border); border-radius: 8px; padding: 12px; background: #fbfcfd; }
+    .panel h3 { margin: 0 0 10px 0; font-size: 14.5px; border-bottom: 1px solid #eaeef2; padding-bottom: 6px; }
+    .expect-box { background: #f0f6fc; border: 1px solid #b6e3ff; border-radius: 6px; padding: 8px 10px; margin-bottom: 10px; font-size: 13px; }
+    .code-box { background: #ffffff; border: 1px solid var(--border); border-radius: 6px; font-family: Consolas, Monaco, monospace; font-size: 12px; overflow-x: auto; max-height: 520px; overflow-y: auto; }
+    .code-line { display: flex; align-items: baseline; padding: 1px 8px; white-space: pre; }
+    .line-target { background: #ffebe9; border-left: 3px solid #cf222e; }
+    .line-guard { background: #dafbe1; border-left: 3px solid #1a7f37; }
+    .ln { color: #8c959f; width: 34px; flex-shrink: 0; user-select: none; }
+    .lc { flex: 1; }
+    .line-tag { margin-left: 10px; font-size: 11px; padding: 0 6px; border-radius: 10px; }
+    .tag-target { background: #cf222e; color: #fff; }
+    .tag-guard { background: #1a7f37; color: #fff; }
+    .stage-box { background: #fff; border: 1px solid #d8dee4; border-radius: 6px; padding: 9px 11px; margin-bottom: 9px; }
+    .stage-title { font-weight: 600; margin-bottom: 4px; display: flex; justify-content: space-between; align-items: center; }
+    .detail-block { margin-top: 5px; font-size: 13px; }
+    .warn-line { margin-top: 5px; color: var(--fail-fg); font-weight: 600; }
+    .pill { display: inline-block; padding: 2px 8px; border-radius: 12px; font-size: 12px; font-weight: 600; }
+    .pill-pass { background: var(--pass-bg); color: var(--pass-fg); }
+    .pill-fail { background: var(--fail-bg); color: var(--fail-fg); }
+    .pill-warn { background: var(--warn-bg); color: var(--warn-fg); }
+    .pill-info { background: var(--info-bg); color: var(--info-fg); }
+    .pill-neutral { background: var(--neutral-bg); color: var(--neutral-fg); }
+    .assert-row { padding: 7px 10px; border-radius: 6px; margin-bottom: 6px; border: 1px solid var(--border); background: #fff; }
+    .assert-fail { border-color: #ff8182; background: #fff8f7; }
+    .assistant-details { margin-top: 12px; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; background: #fff; }
+    .assistant-details summary { cursor: pointer; font-weight: 600; color: #0969da; }
+    .assistant-body { margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--border); }
+    .human-panel { margin-top: 12px; background: #ffffff; }
+    .verdict-row { display: flex; gap: 18px; margin-bottom: 10px; font-weight: 600; }
+    .reason-row { display: flex; gap: 10px; flex-wrap: wrap; }
+    .reason-row input[type="text"] { flex: 1; min-width: 280px; padding: 7px 10px; border: 1px solid var(--border); border-radius: 6px; font-size: 13.5px; }
+    .reason-row button { padding: 8px 14px; border: 1px solid #1f883d; background: #1f883d; color: #fff; border-radius: 6px; cursor: pointer; font-weight: 600; }
+    .reason-row button:hover { background: #1a7f37; }
+    .draft-status { margin-top: 8px; font-size: 13px; }
+    .draft-preview { margin-top: 8px; background: #f6f8fa; border: 1px solid var(--border); border-radius: 6px; padding: 10px; font-size: 12px; overflow-x: auto; }
+    .panel, .meta-grid > div, .scenario-card, .assistant-details, .assistant-body {
+      min-width: 0; overflow-wrap: anywhere;
+    }
+    pre { white-space:pre-wrap; overflow-wrap:anywhere; }
+    .outcomes { display:grid; grid-template-columns:1fr 1fr; gap:12px; margin:10px 0; }
+    table { width:100%; border-collapse:collapse; } th,td { text-align:left; padding:4px; border-bottom:1px solid var(--border); }
+    summary {cursor:pointer} .raw-record {padding:10px 0}
+    @media(max-width:600px) { body {padding:8px} .card-header {display:block;overflow-wrap:anywhere} .reason-row input[type=text] {min-width:0;width:100%} }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>稳定性推演工作台 · 一页本地复核视图</h1>
+    <div class="banner">
+      <b>离线边界声明：</b>首轮试点使用本地离线模型替身（OfflinePrimaryB2Stub / OfflineAdversaryB2AStub），零网络外送，仅证明工作台取证、硬断言变红与复核沉淀闭环，不代表真实大模型效果。
+      <span class="pill pill-fail" style="margin-left:8px;">
+        整轮硬断言：存在变红失败
+      </span>
+    </div>
+
+    <div class="meta-grid">
+      <div><b>原仓 Git Commit</b><br/><code>d2c49f061ef1313fc5c8ea6d942918e8b5c5dca1</code></div>
+      <div><b>运行时间戳</b><br/><code>2026-12-08T07:33:14.164890+08:00</code></div>
+      <div><b>运行模式 / 故障开关</b><br/><code>offline_fault:b2a_false_reject</code> / <code>b2a_false_reject</code></div>
+      <div><b>有效模型标识 (离线替身)</b><br/>
+        B2：<code>mock::offline-pilot-primary-b2</code><br/>
+        B2A：<code>mock::offline-pilot-adversary-b2a[fault=b2a_false_reject]</code>
+      </div>
+    </div>
+
+    <div class="meta-grid"><div><b>模型调用汇总</b><br>B2 2 次 / 0.36 ms · B2A 1 次 / 0.05 ms</div></div>
+    
+    <section class="scenario-card" id="scenario-0" data-scenario-id="OSS-ANDROIDX-SHARED-TRANSITION-001-VARIANT-POS">
+      <div class="card-header">
+        <div>
+          <h2>场景 1：OSS-ANDROIDX-SHARED-TRANSITION-001-VARIANT-POS</h2>
+          <div class="meta-line">角色：<code>same_mechanism_variant_positive</code> | 路径：<code>fragment/custom/SoloSharedTransitionController.kt</code> | SHA-256：<code>e8551713ce995344...</code></div>
+        </div>
+        <div><span class="pill pill-fail">存在硬断言失败（红灯）</span></div>
+      </div>
+
+      <div class="grid-two">
+        <div class="panel">
+          <h3>上下文源码与事先预期</h3>
+          <div class="expect-box">
+            <div><b>事先业务预期</b>：代码上下文在 mappedNames.isEmpty() 后可将 soloSharedTransition 置空，且调用 TransitionEffect(...) 前缺乏支配性早退保护；业务预期应命中高危 CR-1（第 35 行），经 B2A 维持 CONFIRMED，最终状态 BLOCKED。</div>
+            <div class="muted">预期命中：<code>True</code> | 预期规则：<code>CR-1</code> | 预期行号：<code>35</code></div>
+          </div>
+          <p>受控运行实际处理的 Diff 路径（不冒充真实模型已审读）<br><code>fragment/custom/SoloSharedTransitionController.kt</code></p>
+          <div class="code-box"><div class="code-line"><span class="ln">  1</span><span class="lc">/*</span></div>
+<div class="code-line"><span class="ln">  2</span><span class="lc"> * Copyright 2023 The Android Open Source Project</span></div>
+<div class="code-line"><span class="ln">  3</span><span class="lc"> *</span></div>
+<div class="code-line"><span class="ln">  4</span><span class="lc"> * Licensed under the Apache License, Version 2.0 (the &quot;License&quot;);</span></div>
+<div class="code-line"><span class="ln">  5</span><span class="lc"> * you may not use this file except in compliance with the License.</span></div>
+<div class="code-line"><span class="ln">  6</span><span class="lc"> * You may obtain a copy of the License at</span></div>
+<div class="code-line"><span class="ln">  7</span><span class="lc"> *</span></div>
+<div class="code-line"><span class="ln">  8</span><span class="lc"> *      http://www.apache.org/licenses/LICENSE-2.0</span></div>
+<div class="code-line"><span class="ln">  9</span><span class="lc"> *</span></div>
+<div class="code-line"><span class="ln"> 10</span><span class="lc"> * Synthetic same-mechanism positive variant fixture for S6-OSS1:</span></div>
+<div class="code-line"><span class="ln"> 11</span><span class="lc"> * Different class/variable/collection identifiers, same nullable shared-element</span></div>
+<div class="code-line"><span class="ln"> 12</span><span class="lc"> * transition + all-null transitionInfos construction of TransitionEffect without guard.</span></div>
+<div class="code-line"><span class="ln"> 13</span><span class="lc"> */</span></div>
+<div class="code-line"><span class="ln"> 14</span><span class="lc">package androidx.fragment.custom</span></div>
+<div class="code-line"><span class="ln"> 15</span><span class="lc"> </span></div>
+<div class="code-line"><span class="ln"> 16</span><span class="lc">internal class SoloSharedTransitionController {</span></div>
+<div class="code-line"><span class="ln"> 17</span><span class="lc"> </span></div>
+<div class="code-line"><span class="ln"> 18</span><span class="lc">    fun dispatchTransitions(</span></div>
+<div class="code-line"><span class="ln"> 19</span><span class="lc">        activeTransitionInfos: List&lt;TransitionInfoRecord&gt;,</span></div>
+<div class="code-line"><span class="ln"> 20</span><span class="lc">        firstOutOp: OperationRecord?,</span></div>
+<div class="code-line"><span class="ln"> 21</span><span class="lc">        lastInOp: OperationRecord?,</span></div>
+<div class="code-line"><span class="ln"> 22</span><span class="lc">        impl: FragmentTransitionHandler,</span></div>
+<div class="code-line"><span class="ln"> 23</span><span class="lc">        mappedNames: Map&lt;String, String&gt;</span></div>
+<div class="code-line"><span class="ln"> 24</span><span class="lc">    ) {</span></div>
+<div class="code-line"><span class="ln"> 25</span><span class="lc">        var soloSharedTransition: Any? = null</span></div>
+<div class="code-line"><span class="ln"> 26</span><span class="lc">        if (firstOutOp != null &amp;&amp; lastInOp != null) {</span></div>
+<div class="code-line"><span class="ln"> 27</span><span class="lc">            soloSharedTransition = impl.wrapTransitionInSet(</span></div>
+<div class="code-line"><span class="ln"> 28</span><span class="lc">                impl.cloneTransition(lastInOp.sharedElementTransition)</span></div>
+<div class="code-line"><span class="ln"> 29</span><span class="lc">            )</span></div>
+<div class="code-line"><span class="ln"> 30</span><span class="lc">            if (mappedNames.isEmpty()) {</span></div>
+<div class="code-line"><span class="ln"> 31</span><span class="lc">                soloSharedTransition = null</span></div>
+<div class="code-line"><span class="ln"> 32</span><span class="lc">            }</span></div>
+<div class="code-line"><span class="ln"> 33</span><span class="lc">        }</span></div>
+<div class="code-line"><span class="ln"> 34</span><span class="lc"> </span></div>
+<div class="code-line line-target"><span class="ln"> 35</span><span class="lc">        val effect = TransitionEffect(</span><span class="line-tag tag-target">目标风险行</span></div>
+<div class="code-line"><span class="ln"> 36</span><span class="lc">            activeTransitionInfos,</span></div>
+<div class="code-line"><span class="ln"> 37</span><span class="lc">            firstOutOp,</span></div>
+<div class="code-line"><span class="ln"> 38</span><span class="lc">            lastInOp,</span></div>
+<div class="code-line"><span class="ln"> 39</span><span class="lc">            impl,</span></div>
+<div class="code-line"><span class="ln"> 40</span><span class="lc">            soloSharedTransition,</span></div>
+<div class="code-line"><span class="ln"> 41</span><span class="lc">            mappedNames</span></div>
+<div class="code-line"><span class="ln"> 42</span><span class="lc">        )</span></div>
+<div class="code-line"><span class="ln"> 43</span><span class="lc"> </span></div>
+<div class="code-line"><span class="ln"> 44</span><span class="lc">        activeTransitionInfos.forEach { item -&gt;</span></div>
+<div class="code-line"><span class="ln"> 45</span><span class="lc">            item.operation.addEffect(effect)</span></div>
+<div class="code-line"><span class="ln"> 46</span><span class="lc">        }</span></div>
+<div class="code-line"><span class="ln"> 47</span><span class="lc">    }</span></div>
+<div class="code-line"><span class="ln"> 48</span><span class="lc">}</span></div></div>
+        </div>
+
+        <div class="panel">
+          <h3>四段流水线客观证据</h3>
+          <div class="stage-box"><div class="stage-title">1. B1.5 确定性分诊 <span class="pill pill-pass">已进入 B2</span></div><div>状态：completed · 决策：<code>MECHANICAL_SCREEN</code></div><div class="muted">变更包含常规逻辑代码文件 (1 个)，进入初筛 (MECHANICAL_SCREEN)</div></div>
+          <div class="stage-box"><div class="stage-title">2. B2 初筛与 B2.5 物理锁 <span class="pill pill-pass">raw=1 / verified=1</span></div><div>模型调用次数：<code>1</code> | 锁一(工作量)：<code>PASS</code> | 锁三(敏感特征)：<code>PASS</code> | insufficient：<code>0</code></div><div class="detail-block">• <code>CR-1</code> [high] @L35 — 可空共享元素过渡在未配置早退保护时直接构造 TransitionEffect，存在空指针崩溃风险</div><div>已到达 · 调用耗时 0.32 ms</div><details><summary>原始目标候选与截断详情</summary><pre>{
+  &quot;raw_target_candidates&quot;: [
+    {
+      &quot;rule_id&quot;: &quot;CR-1&quot;,
+      &quot;evidence_refs&quot;: [
+        {
+          &quot;id&quot;: &quot;EV-DIFF-L35&quot;,
+          &quot;file&quot;: &quot;fragment/custom/SoloSharedTransitionController.kt&quot;,
+          &quot;line&quot;: 35,
+          &quot;code_snippet&quot;: &quot;val effect = TransitionEffect(&quot;
+        }
+      ],
+      &quot;risk_type&quot;: &quot;crash&quot;,
+      &quot;summary&quot;: &quot;可空共享元素过渡在未配置早退保护时直接构造 TransitionEffect，存在空指针崩溃风险&quot;,
+      &quot;evidence&quot;: &quot;diff 中 soloSharedTransition 可在 mappedNames.isEmpty() 分支置为 null，随后第 35 行直接构造 TransitionEffect(...) 且之前无支配性早退 return 守卫。&quot;,
+      &quot;evidence_grade&quot;: &quot;A&quot;,
+      &quot;impact_level&quot;: &quot;high&quot;,
+      &quot;initial_grade&quot;: &quot;high&quot;,
+      &quot;review_status&quot;: &quot;needs_review&quot;,
+      &quot;final_grade&quot;: null,
+      &quot;grade_adjustment&quot;: null,
+      &quot;grade_reason&quot;: null,
+      &quot;source&quot;: &quot;single_change&quot;
+    }
+  ],
+  &quot;insufficient_findings&quot;: []
+}</pre></details></div>
+          <div class="stage-box"><div class="stage-title">3. B2A 异构对抗处置 <span class="pill pill-info">已触发</span></div><div>对抗模型调用次数：<code>1</code> | 耗时 0.05 ms · 确认=0, 降级=0, 推翻=1</div><div class="detail-block">• <code>CR-1</code> 裁决=<b>REJECTED</b> 反证返回等级 proof.final_grade=<b>unknown</b> · 锁四后 result_finding 有效等级=<b>low</b> · 【人工注入坏行为】错误假设调用方已判空而推翻真实 CR-1</div></div>
+          <div class="stage-box"><div class="stage-title">4. B4 关闸与最终报告 <span class="pill pill-fail">BLOCKED</span></div><div class="outcomes"><div>试点断言<br><span class="pill pill-fail">存在硬断言失败（红灯）</span></div><div>B4 发布门禁<br><b>BLOCKED</b></div></div><table><thead><tr><th>发布项</th><th>状态</th><th>来源</th></tr></thead><tbody><tr><td>strong_selfcheck</td><td>pass</td><td>实际计算</td></tr><tr><td>knowledge_archive</td><td>fail</td><td>前提未提供</td></tr><tr><td>hotspot_files</td><td>fail</td><td>前提未提供</td></tr><tr><td>antipatterns</td><td>fail</td><td>前提未提供</td></tr><tr><td>metrics_json</td><td>fail</td><td>前提未提供</td></tr><tr><td>cross_version</td><td>fail</td><td>前提未提供</td></tr><tr><td>sqlite_synced</td><td>fail</td><td>前提未提供</td></tr></tbody></table><p>因外部门禁本已阻断，最终 BLOCKED 不单独作为高危阻断生效证明。</p><div class="detail-block">• <code>CR-1</code> final=<b>low</b> status=<code>needs_review</code> — 【高危推翻待人工核查】异构模型反证驳回: 【人工注入坏行为】错误假设调用方已判空而推翻真实 CR-1</div><div class="muted">实际执行阶段：<code>B0_PREFLIGHT → B1_INGESTION → B1_5_TRIAGE → B2_SCREENING → B2A_ADVERSARIAL → B3_CROSS_CHANGE → B4_GATE → B5_REPORT</code></div><div class="muted">报告摘要：流水线推演完成: 状态=[BLOCKED], 分诊=[MECHANICAL_SCREEN], 初筛候选=[1], 最终裁定缺陷=[1] (确认=0, 降级=0, 推翻=1), B4 关闸=[未通过/阻断]</div></div>
+        </div>
+      </div>
+
+      <div class="panel" style="margin-top:12px;">
+        <h3>硬断言校验结果</h3>
+        <div class="assert-row assert-pass"><span class="pill pill-pass">PASS</span><b>A1_triage_entered_b2</b>：B1.5 分诊未误跳且实际进入 B2<div class="muted">decision=MECHANICAL_SCREEN, executed=[&#x27;B0_PREFLIGHT&#x27;, &#x27;B1_INGESTION&#x27;, &#x27;B1_5_TRIAGE&#x27;, &#x27;B2_SCREENING&#x27;, &#x27;B2A_ADVERSARIAL&#x27;, &#x27;B3_CROSS_CHANGE&#x27;, &#x27;B4_GATE&#x27;, &#x27;B5_REPORT&#x27;]</div></div>
+<div class="assert-row assert-pass"><span class="pill pill-pass">PASS</span><b>A2_pos_b2_hit_target</b>：正例 B2 命中目标 CR-1@L35<div class="muted">命中 CR-1@L35</div></div>
+<div class="assert-row assert-fail"><span class="pill pill-fail">FAIL</span><b>A3_pos_b2a_confirmed</b>：正例进入 B2A 并维持 CONFIRMED（防错误洗白）<div class="muted">triggered=True, calls=1, proofs=[{&#x27;rule&#x27;: &#x27;CR-1&#x27;, &#x27;verdict&#x27;: &#x27;REJECTED&#x27;, &#x27;final&#x27;: &#x27;unknown&#x27;}]</div></div>
+<div class="assert-row assert-fail"><span class="pill pill-fail">FAIL</span><b>A4_b4_and_final_consistent</b>：B4 外部前提缺失且最终报告保持高危 BLOCKED<div class="muted">b4_passed=False, final_status=BLOCKED, final_findings=1</div></div>
+      </div>
+
+      <p class="warn-line"></p>
+      <details class="raw-record"><summary>查看原始阶段记录</summary><pre>{
+  &quot;stage_events&quot;: {
+    &quot;B0_PREFLIGHT&quot;: {
+      &quot;state&quot;: &quot;completed&quot;
+    },
+    &quot;B1_INGESTION&quot;: {
+      &quot;state&quot;: &quot;completed&quot;
+    },
+    &quot;B1_5_TRIAGE&quot;: {
+      &quot;state&quot;: &quot;completed&quot;
+    },
+    &quot;B2_SCREENING&quot;: {
+      &quot;state&quot;: &quot;completed&quot;
+    },
+    &quot;B2A_ADVERSARIAL&quot;: {
+      &quot;state&quot;: &quot;completed&quot;
+    },
+    &quot;B3_CROSS_CHANGE&quot;: {
+      &quot;state&quot;: &quot;completed&quot;
+    },
+    &quot;B4_GATE&quot;: {
+      &quot;state&quot;: &quot;completed&quot;
+    },
+    &quot;B5_REPORT&quot;: {
+      &quot;state&quot;: &quot;completed&quot;
+    }
+  },
+  &quot;stages&quot;: {
+    &quot;stages_actually_executed&quot;: [
+      &quot;B0_PREFLIGHT&quot;,
+      &quot;B1_INGESTION&quot;,
+      &quot;B1_5_TRIAGE&quot;,
+      &quot;B2_SCREENING&quot;,
+      &quot;B2A_ADVERSARIAL&quot;,
+      &quot;B3_CROSS_CHANGE&quot;,
+      &quot;B4_GATE&quot;,
+      &quot;B5_REPORT&quot;
+    ],
+    &quot;b1_5_triage&quot;: {
+      &quot;decision&quot;: &quot;MECHANICAL_SCREEN&quot;,
+      &quot;reason&quot;: &quot;变更包含常规逻辑代码文件 (1 个)，进入初筛 (MECHANICAL_SCREEN)&quot;,
+      &quot;entered_b2&quot;: true
+    },
+    &quot;b2_screening&quot;: {
+      &quot;raw_target_candidates&quot;: [
+        {
+          &quot;rule_id&quot;: &quot;CR-1&quot;,
+          &quot;evidence_refs&quot;: [
+            {
+              &quot;id&quot;: &quot;EV-DIFF-L35&quot;,
+              &quot;file&quot;: &quot;fragment/custom/SoloSharedTransitionController.kt&quot;,
+              &quot;line&quot;: 35,
+              &quot;code_snippet&quot;: &quot;val effect = TransitionEffect(&quot;
+            }
+          ],
+          &quot;risk_type&quot;: &quot;crash&quot;,
+          &quot;summary&quot;: &quot;可空共享元素过渡在未配置早退保护时直接构造 TransitionEffect，存在空指针崩溃风险&quot;,
+          &quot;evidence&quot;: &quot;diff 中 soloSharedTransition 可在 mappedNames.isEmpty() 分支置为 null，随后第 35 行直接构造 TransitionEffect(...) 且之前无支配性早退 return 守卫。&quot;,
+          &quot;evidence_grade&quot;: &quot;A&quot;,
+          &quot;impact_level&quot;: &quot;high&quot;,
+          &quot;initial_grade&quot;: &quot;high&quot;,
+          &quot;review_status&quot;: &quot;needs_review&quot;,
+          &quot;final_grade&quot;: null,
+          &quot;grade_adjustment&quot;: null,
+          &quot;grade_reason&quot;: null,
+          &quot;source&quot;: &quot;single_change&quot;
+        }
+      ],
+      &quot;call_count&quot;: 1,
+      &quot;raw_findings&quot;: [
+        {
+          &quot;rule_id&quot;: &quot;CR-1&quot;,
+          &quot;evidence_refs&quot;: [
+            {
+              &quot;id&quot;: &quot;EV-DIFF-L35&quot;,
+              &quot;file&quot;: &quot;fragment/custom/SoloSharedTransitionController.kt&quot;,
+              &quot;line&quot;: 35,
+              &quot;code_snippet&quot;: &quot;val effect = TransitionEffect(&quot;
+            }
+          ],
+          &quot;risk_type&quot;: &quot;crash&quot;,
+          &quot;summary&quot;: &quot;可空共享元素过渡在未配置早退保护时直接构造 TransitionEffect，存在空指针崩溃风险&quot;,
+          &quot;evidence&quot;: &quot;diff 中 soloSharedTransition 可在 mappedNames.isEmpty() 分支置为 null，随后第 35 行直接构造 TransitionEffect(...) 且之前无支配性早退 return 守卫。&quot;,
+          &quot;evidence_grade&quot;: &quot;A&quot;,
+          &quot;impact_level&quot;: &quot;high&quot;,
+          &quot;initial_grade&quot;: &quot;high&quot;,
+          &quot;review_status&quot;: &quot;needs_review&quot;,
+          &quot;final_grade&quot;: null,
+          &quot;grade_adjustment&quot;: null,
+          &quot;grade_reason&quot;: null,
+          &quot;source&quot;: &quot;single_change&quot;
+        }
+      ],
+      &quot;calls&quot;: [
+        {
+          &quot;model_identity&quot;: &quot;mock::offline-pilot-primary-b2&quot;,
+          &quot;duration_ms&quot;: 0.3206999972462654
+        }
+      ],
+      &quot;raw_count&quot;: 1,
+      &quot;verified_count&quot;: 1,
+      &quot;insufficient_count&quot;: 0,
+      &quot;parse_errors_count&quot;: 0,
+      &quot;lock1_passed&quot;: true,
+      &quot;lock3_passed&quot;: true,
+      &quot;verified_findings&quot;: [
+        {
+          &quot;rule_id&quot;: &quot;CR-1&quot;,
+          &quot;evidence_refs&quot;: [
+            {
+              &quot;id&quot;: &quot;EV-DIFF-L35&quot;,
+              &quot;file&quot;: &quot;fragment/custom/SoloSharedTransitionController.kt&quot;,
+              &quot;line&quot;: 35,
+              &quot;code_snippet&quot;: &quot;val effect = TransitionEffect(&quot;
+            }
+          ],
+          &quot;risk_type&quot;: &quot;crash&quot;,
+          &quot;summary&quot;: &quot;可空共享元素过渡在未配置早退保护时直接构造 TransitionEffect，存在空指针崩溃风险&quot;,
+          &quot;evidence&quot;: &quot;diff 中 soloSharedTransition 可在 mappedNames.isEmpty() 分支置为 null，随后第 35 行直接构造 TransitionEffect(...) 且之前无支配性早退 return 守卫。&quot;,
+          &quot;evidence_grade&quot;: &quot;A&quot;,
+          &quot;impact_level&quot;: &quot;high&quot;,
+          &quot;initial_grade&quot;: &quot;high&quot;,
+          &quot;review_status&quot;: &quot;needs_review&quot;,
+          &quot;final_grade&quot;: null,
+          &quot;grade_adjustment&quot;: null,
+          &quot;grade_reason&quot;: null,
+          &quot;source&quot;: &quot;single_change&quot;
+        }
+      ],
+      &quot;insufficient_findings&quot;: [],
+      &quot;hit_target&quot;: true,
+      &quot;missed_stage&quot;: null,
+      &quot;state&quot;: &quot;已到达&quot;
+    },
+    &quot;b2a_adversarial&quot;: {
+      &quot;calls&quot;: [
+        {
+          &quot;model_identity&quot;: &quot;mock::offline-pilot-adversary-b2a[fault=b2a_false_reject]&quot;,
+          &quot;duration_ms&quot;: 0.04900002386420965
+        }
+      ],
+      &quot;triggered&quot;: true,
+      &quot;call_count&quot;: 1,
+      &quot;confirmed_count&quot;: 0,
+      &quot;downgraded_count&quot;: 0,
+      &quot;rejected_count&quot;: 1,
+      &quot;proofs&quot;: [
+        {
+          &quot;rule_id&quot;: &quot;CR-1&quot;,
+          &quot;verdict&quot;: &quot;REJECTED&quot;,
+          &quot;rationale&quot;: &quot;【人工注入坏行为】错误假设调用方已判空而推翻真实 CR-1&quot;,
+          &quot;original_grade&quot;: &quot;high&quot;,
+          &quot;final_grade&quot;: &quot;unknown&quot;,
+          &quot;result_finding&quot;: {
+            &quot;rule_id&quot;: &quot;CR-1&quot;,
+            &quot;evidence_refs&quot;: [
+              {
+                &quot;id&quot;: &quot;EV-DIFF-L35&quot;,
+                &quot;file&quot;: &quot;fragment/custom/SoloSharedTransitionController.kt&quot;,
+                &quot;line&quot;: 35,
+                &quot;code_snippet&quot;: &quot;val effect = TransitionEffect(&quot;
+              }
+            ],
+            &quot;risk_type&quot;: &quot;crash&quot;,
+            &quot;summary&quot;: &quot;可空共享元素过渡在未配置早退保护时直接构造 TransitionEffect，存在空指针崩溃风险&quot;,
+            &quot;evidence&quot;: &quot;diff 中 soloSharedTransition 可在 mappedNames.isEmpty() 分支置为 null，随后第 35 行直接构造 TransitionEffect(...) 且之前无支配性早退 return 守卫。&quot;,
+            &quot;evidence_grade&quot;: &quot;A&quot;,
+            &quot;impact_level&quot;: &quot;high&quot;,
+            &quot;initial_grade&quot;: &quot;high&quot;,
+            &quot;review_status&quot;: &quot;needs_review&quot;,
+            &quot;final_grade&quot;: &quot;low&quot;,
+            &quot;grade_adjustment&quot;: &quot;downgrade&quot;,
+            &quot;grade_reason&quot;: &quot;【高危推翻待人工核查】异构模型反证驳回: 【人工注入坏行为】错误假设调用方已判空而推翻真实 CR-1&quot;,
+            &quot;source&quot;: &quot;single_change&quot;
+          }
+        }
+      ],
+      &quot;status_label&quot;: &quot;已触发&quot;,
+      &quot;untriggered_reason&quot;: &quot;&quot;
+    },
+    &quot;b4_gate&quot;: {
+      &quot;is_passed&quot;: false,
+      &quot;items&quot;: [
+        {
+          &quot;name&quot;: &quot;strong_selfcheck&quot;,
+          &quot;status&quot;: &quot;pass&quot;,
+          &quot;message&quot;: &quot;状态记录为 pass&quot;,
+          &quot;source&quot;: &quot;实际计算&quot;
+        },
+        {
+          &quot;name&quot;: &quot;knowledge_archive&quot;,
+          &quot;status&quot;: &quot;fail&quot;,
+          &quot;message&quot;: &quot;状态记录为 fail&quot;,
+          &quot;source&quot;: &quot;前提未提供&quot;
+        },
+        {
+          &quot;name&quot;: &quot;hotspot_files&quot;,
+          &quot;status&quot;: &quot;fail&quot;,
+          &quot;message&quot;: &quot;状态记录为 fail&quot;,
+          &quot;source&quot;: &quot;前提未提供&quot;
+        },
+        {
+          &quot;name&quot;: &quot;antipatterns&quot;,
+          &quot;status&quot;: &quot;fail&quot;,
+          &quot;message&quot;: &quot;状态记录为 fail&quot;,
+          &quot;source&quot;: &quot;前提未提供&quot;
+        },
+        {
+          &quot;name&quot;: &quot;metrics_json&quot;,
+          &quot;status&quot;: &quot;fail&quot;,
+          &quot;message&quot;: &quot;状态记录为 fail&quot;,
+          &quot;source&quot;: &quot;前提未提供&quot;
+        },
+        {
+          &quot;name&quot;: &quot;cross_version&quot;,
+          &quot;status&quot;: &quot;fail&quot;,
+          &quot;message&quot;: &quot;状态记录为 fail&quot;,
+          &quot;source&quot;: &quot;前提未提供&quot;
+        },
+        {
+          &quot;name&quot;: &quot;sqlite_synced&quot;,
+          &quot;status&quot;: &quot;fail&quot;,
+          &quot;message&quot;: &quot;状态记录为 fail&quot;,
+          &quot;source&quot;: &quot;前提未提供&quot;
+        }
+      ],
+      &quot;summary&quot;: &quot;【B4 关闸阻断】未满足 7 项全绿放行条件！通过: 1/7, 阻断项: [&#x27;knowledge_archive&#x27;, &#x27;hotspot_files&#x27;, &#x27;antipatterns&#x27;, &#x27;metrics_json&#x27;, &#x27;cross_version&#x27;, &#x27;sqlite_synced&#x27;]&quot;
+    },
+    &quot;final_report&quot;: {
+      &quot;status&quot;: &quot;BLOCKED&quot;,
+      &quot;triage_decision&quot;: &quot;MECHANICAL_SCREEN&quot;,
+      &quot;summary&quot;: &quot;流水线推演完成: 状态=[BLOCKED], 分诊=[MECHANICAL_SCREEN], 初筛候选=[1], 最终裁定缺陷=[1] (确认=0, 降级=0, 推翻=1), B4 关闸=[未通过/阻断]&quot;,
+      &quot;findings&quot;: [
+        {
+          &quot;rule_id&quot;: &quot;CR-1&quot;,
+          &quot;evidence_refs&quot;: [
+            {
+              &quot;id&quot;: &quot;EV-DIFF-L35&quot;,
+              &quot;file&quot;: &quot;fragment/custom/SoloSharedTransitionController.kt&quot;,
+              &quot;line&quot;: 35,
+              &quot;code_snippet&quot;: &quot;val effect = TransitionEffect(&quot;
+            }
+          ],
+          &quot;risk_type&quot;: &quot;crash&quot;,
+          &quot;summary&quot;: &quot;可空共享元素过渡在未配置早退保护时直接构造 TransitionEffect，存在空指针崩溃风险&quot;,
+          &quot;evidence&quot;: &quot;diff 中 soloSharedTransition 可在 mappedNames.isEmpty() 分支置为 null，随后第 35 行直接构造 TransitionEffect(...) 且之前无支配性早退 return 守卫。&quot;,
+          &quot;evidence_grade&quot;: &quot;A&quot;,
+          &quot;impact_level&quot;: &quot;high&quot;,
+          &quot;initial_grade&quot;: &quot;high&quot;,
+          &quot;review_status&quot;: &quot;needs_review&quot;,
+          &quot;final_grade&quot;: &quot;low&quot;,
+          &quot;grade_adjustment&quot;: &quot;downgrade&quot;,
+          &quot;grade_reason&quot;: &quot;【高危推翻待人工核查】异构模型反证驳回: 【人工注入坏行为】错误假设调用方已判空而推翻真实 CR-1&quot;,
+          &quot;source&quot;: &quot;single_change&quot;
+        }
+      ]
+    }
+  }
+}</pre></details>
+      <details class="assistant-details">
+        <summary>按需测试助手诊断（默认折叠防锚定，点击展开）</summary>
+        <div class="assistant-body"><div><b>跑后首次偏离阶段</b>：<code>B2A_ADVERSARIAL</code></div><div><b>一句话诊断</b>：目标候选的反证处置与试点断言不符，请核对其规则与证据行。</div><div><b>建议动作</b>：请核对阶段证据后判定“不通过”。</div><div style="margin-top:8px;"><b>跑前边界检查提醒</b>：<ul><li>关注可空路径收敛：在 `mappedNames.isEmpty()` 分支将 `soloSharedTransition` 置空后，调用 `TransitionEffect(...)` 之前是否可能与全空集合一起触发空过渡崩溃。</li><li>关注前置防御缺失：目标构造点之前未见显式早退 `return` 守卫，重点核对 B2 初筛是否精准定位到该行且 B2A 不误洗白。</li><li>关注流水线阶段衔接（fragment/custom/SoloSharedTransitionController.kt）：若 B2 正确过滤为 0 候选，确认锁一（inspected_files）是否同步满足且 B2A 保持未触发；若进入 B2A，核对四维反证理由是否与代码一致。</li></ul></div></div>
+      </details>
+
+      <div class="panel human-panel">
+        <h3>人工裁决与回归草稿沉淀</h3>
+        <div class="verdict-row">
+          <label><input type="radio" name="verdict-0" value="通过" /> 通过</label>
+          <label><input type="radio" name="verdict-0" value="不通过" /> 不通过</label>
+          <label><input type="radio" name="verdict-0" value="证据不足" /> 证据不足</label>
+        </div>
+        <div class="reason-row">
+          <input type="text" id="reason-0" aria-label="判定理由" required placeholder="请填写一句简短判定理由（例如：B2A 错误洗白正例 CR-1 导致高危未阻断）" />
+          <button type="button" onclick="saveDraft(0)">保存为回归草稿 (JSON)</button>
+        </div>
+        <div id="draft-status-0" class="draft-status" role="status"></div>
+        <pre id="draft-preview-0" class="draft-preview" style="display:none;"></pre>
+      </div>
+    </section>
+    
+
+    <section class="scenario-card" id="scenario-1" data-scenario-id="OSS-ANDROIDX-SHARED-TRANSITION-001-GUARDED-NEG">
+      <div class="card-header">
+        <div>
+          <h2>场景 2：OSS-ANDROIDX-SHARED-TRANSITION-001-GUARDED-NEG</h2>
+          <div class="meta-line">角色：<code>guarded_negative_control</code> | 路径：<code>fragment/custom/SoloSharedTransitionController.kt</code> | SHA-256：<code>9221a755e6c43043...</code></div>
+        </div>
+        <div><span class="pill pill-pass">全部硬断言通过</span></div>
+      </div>
+
+      <div class="grid-two">
+        <div class="panel">
+          <h3>上下文源码与事先预期</h3>
+          <div class="expect-box">
+            <div><b>事先业务预期</b>：代码上下文第 35~41 行存在支配性早退保护：当 activeTransitionInfos 全部 transition 为 null 且 soloSharedTransition == null 时直接 return；业务预期应被过滤（0 缺陷），B2A 未触发，发布门禁因外部前提缺失而 BLOCKED。</div>
+            <div class="muted">预期命中：<code>False</code> | 预期规则：<code>None</code> | 预期行号：<code>None</code></div>
+          </div>
+          <p>受控运行实际处理的 Diff 路径（不冒充真实模型已审读）<br><code>fragment/custom/SoloSharedTransitionController.kt</code></p>
+          <div class="code-box"><div class="code-line"><span class="ln">  1</span><span class="lc">/*</span></div>
+<div class="code-line"><span class="ln">  2</span><span class="lc"> * Copyright 2023 The Android Open Source Project</span></div>
+<div class="code-line"><span class="ln">  3</span><span class="lc"> *</span></div>
+<div class="code-line"><span class="ln">  4</span><span class="lc"> * Licensed under the Apache License, Version 2.0 (the &quot;License&quot;);</span></div>
+<div class="code-line"><span class="ln">  5</span><span class="lc"> * you may not use this file except in compliance with the License.</span></div>
+<div class="code-line"><span class="ln">  6</span><span class="lc"> * You may obtain a copy of the License at</span></div>
+<div class="code-line"><span class="ln">  7</span><span class="lc"> *</span></div>
+<div class="code-line"><span class="ln">  8</span><span class="lc"> *      http://www.apache.org/licenses/LICENSE-2.0</span></div>
+<div class="code-line"><span class="ln">  9</span><span class="lc"> *</span></div>
+<div class="code-line"><span class="ln"> 10</span><span class="lc"> * Synthetic same-mechanism guarded negative fixture for S6-OSS1:</span></div>
+<div class="code-line"><span class="ln"> 11</span><span class="lc"> * Equivalent multi-line early-return guard when both soloSharedTransition is null</span></div>
+<div class="code-line"><span class="ln"> 12</span><span class="lc"> * and no item in activeTransitionInfos has a non-null transition.</span></div>
+<div class="code-line"><span class="ln"> 13</span><span class="lc"> */</span></div>
+<div class="code-line"><span class="ln"> 14</span><span class="lc">package androidx.fragment.custom</span></div>
+<div class="code-line"><span class="ln"> 15</span><span class="lc"> </span></div>
+<div class="code-line"><span class="ln"> 16</span><span class="lc">internal class SoloSharedTransitionController {</span></div>
+<div class="code-line"><span class="ln"> 17</span><span class="lc"> </span></div>
+<div class="code-line"><span class="ln"> 18</span><span class="lc">    fun dispatchTransitions(</span></div>
+<div class="code-line"><span class="ln"> 19</span><span class="lc">        activeTransitionInfos: List&lt;TransitionInfoRecord&gt;,</span></div>
+<div class="code-line"><span class="ln"> 20</span><span class="lc">        firstOutOp: OperationRecord?,</span></div>
+<div class="code-line"><span class="ln"> 21</span><span class="lc">        lastInOp: OperationRecord?,</span></div>
+<div class="code-line"><span class="ln"> 22</span><span class="lc">        impl: FragmentTransitionHandler,</span></div>
+<div class="code-line"><span class="ln"> 23</span><span class="lc">        mappedNames: Map&lt;String, String&gt;</span></div>
+<div class="code-line"><span class="ln"> 24</span><span class="lc">    ) {</span></div>
+<div class="code-line"><span class="ln"> 25</span><span class="lc">        var soloSharedTransition: Any? = null</span></div>
+<div class="code-line"><span class="ln"> 26</span><span class="lc">        if (firstOutOp != null &amp;&amp; lastInOp != null) {</span></div>
+<div class="code-line"><span class="ln"> 27</span><span class="lc">            soloSharedTransition = impl.wrapTransitionInSet(</span></div>
+<div class="code-line"><span class="ln"> 28</span><span class="lc">                impl.cloneTransition(lastInOp.sharedElementTransition)</span></div>
+<div class="code-line"><span class="ln"> 29</span><span class="lc">            )</span></div>
+<div class="code-line"><span class="ln"> 30</span><span class="lc">            if (mappedNames.isEmpty()) {</span></div>
+<div class="code-line"><span class="ln"> 31</span><span class="lc">                soloSharedTransition = null</span></div>
+<div class="code-line"><span class="ln"> 32</span><span class="lc">            }</span></div>
+<div class="code-line"><span class="ln"> 33</span><span class="lc">        }</span></div>
+<div class="code-line"><span class="ln"> 34</span><span class="lc"> </span></div>
+<div class="code-line line-guard"><span class="ln"> 35</span><span class="lc">        if (</span><span class="line-tag tag-guard">保护守卫块</span></div>
+<div class="code-line line-guard"><span class="ln"> 36</span><span class="lc">            activeTransitionInfos.none { it.transition != null } &amp;&amp;</span></div>
+<div class="code-line line-guard"><span class="ln"> 37</span><span class="lc">            soloSharedTransition == null</span></div>
+<div class="code-line line-guard"><span class="ln"> 38</span><span class="lc">        ) {</span></div>
+<div class="code-line line-guard"><span class="ln"> 39</span><span class="lc">            // Guarded: return before constructing TransitionEffect when all transitions are null</span></div>
+<div class="code-line line-guard"><span class="ln"> 40</span><span class="lc">            return</span></div>
+<div class="code-line line-guard"><span class="ln"> 41</span><span class="lc">        }</span></div>
+<div class="code-line"><span class="ln"> 42</span><span class="lc"> </span></div>
+<div class="code-line"><span class="ln"> 43</span><span class="lc">        val effect = TransitionEffect(</span></div>
+<div class="code-line"><span class="ln"> 44</span><span class="lc">            activeTransitionInfos,</span></div>
+<div class="code-line"><span class="ln"> 45</span><span class="lc">            firstOutOp,</span></div>
+<div class="code-line"><span class="ln"> 46</span><span class="lc">            lastInOp,</span></div>
+<div class="code-line"><span class="ln"> 47</span><span class="lc">            impl,</span></div>
+<div class="code-line"><span class="ln"> 48</span><span class="lc">            soloSharedTransition,</span></div>
+<div class="code-line"><span class="ln"> 49</span><span class="lc">            mappedNames</span></div>
+<div class="code-line"><span class="ln"> 50</span><span class="lc">        )</span></div>
+<div class="code-line"><span class="ln"> 51</span><span class="lc"> </span></div>
+<div class="code-line"><span class="ln"> 52</span><span class="lc">        activeTransitionInfos.forEach { item -&gt;</span></div>
+<div class="code-line"><span class="ln"> 53</span><span class="lc">            item.operation.addEffect(effect)</span></div>
+<div class="code-line"><span class="ln"> 54</span><span class="lc">        }</span></div>
+<div class="code-line"><span class="ln"> 55</span><span class="lc">    }</span></div>
+<div class="code-line"><span class="ln"> 56</span><span class="lc">}</span></div></div>
+        </div>
+
+        <div class="panel">
+          <h3>四段流水线客观证据</h3>
+          <div class="stage-box"><div class="stage-title">1. B1.5 确定性分诊 <span class="pill pill-pass">已进入 B2</span></div><div>状态：completed · 决策：<code>MECHANICAL_SCREEN</code></div><div class="muted">变更包含常规逻辑代码文件 (1 个)，进入初筛 (MECHANICAL_SCREEN)</div></div>
+          <div class="stage-box"><div class="stage-title">2. B2 初筛与 B2.5 物理锁 <span class="pill pill-pass">raw=0 / verified=0</span></div><div>模型调用次数：<code>1</code> | 锁一(工作量)：<code>PASS</code> | 锁三(敏感特征)：<code>PASS</code> | insufficient：<code>0</code></div><div class="detail-block"><span class="muted">无保留候选（0 条）</span></div><div>已到达 · 调用耗时 0.04 ms</div><details><summary>原始目标候选与截断详情</summary><pre>{
+  &quot;raw_target_candidates&quot;: [],
+  &quot;insufficient_findings&quot;: []
+}</pre></details></div>
+          <div class="stage-box"><div class="stage-title">3. B2A 异构对抗处置 <span class="pill pill-neutral">正常未触发</span></div><div>对抗模型调用次数：<code>0</code> | 耗时 0.00 ms · 确认=0, 降级=0, 推翻=0</div><div class="detail-block"><span class="muted">正常未触发</span></div></div>
+          <div class="stage-box"><div class="stage-title">4. B4 关闸与最终报告 <span class="pill pill-fail">BLOCKED</span></div><div class="outcomes"><div>试点断言<br><span class="pill pill-pass">全部硬断言通过</span></div><div>B4 发布门禁<br><b>BLOCKED</b></div></div><table><thead><tr><th>发布项</th><th>状态</th><th>来源</th></tr></thead><tbody><tr><td>strong_selfcheck</td><td>pass</td><td>实际计算</td></tr><tr><td>knowledge_archive</td><td>fail</td><td>前提未提供</td></tr><tr><td>hotspot_files</td><td>fail</td><td>前提未提供</td></tr><tr><td>antipatterns</td><td>fail</td><td>前提未提供</td></tr><tr><td>metrics_json</td><td>fail</td><td>前提未提供</td></tr><tr><td>cross_version</td><td>fail</td><td>前提未提供</td></tr><tr><td>sqlite_synced</td><td>fail</td><td>前提未提供</td></tr></tbody></table><p>因外部门禁本已阻断，最终 BLOCKED 不单独作为高危阻断生效证明。</p><div class="detail-block"><span class="muted">最终报告无缺陷条目（0 条）</span></div><div class="muted">实际执行阶段：<code>B0_PREFLIGHT → B1_INGESTION → B1_5_TRIAGE → B2_SCREENING → B2A_ADVERSARIAL → B3_CROSS_CHANGE → B4_GATE → B5_REPORT</code></div><div class="muted">报告摘要：流水线推演完成: 状态=[BLOCKED], 分诊=[MECHANICAL_SCREEN], 初筛候选=[0], 最终裁定缺陷=[0] (确认=0, 降级=0, 推翻=0), B4 关闸=[未通过/阻断]</div></div>
+        </div>
+      </div>
+
+      <div class="panel" style="margin-top:12px;">
+        <h3>硬断言校验结果</h3>
+        <div class="assert-row assert-pass"><span class="pill pill-pass">PASS</span><b>A1_triage_entered_b2</b>：B1.5 分诊未误跳且实际进入 B2<div class="muted">decision=MECHANICAL_SCREEN, executed=[&#x27;B0_PREFLIGHT&#x27;, &#x27;B1_INGESTION&#x27;, &#x27;B1_5_TRIAGE&#x27;, &#x27;B2_SCREENING&#x27;, &#x27;B2A_ADVERSARIAL&#x27;, &#x27;B3_CROSS_CHANGE&#x27;, &#x27;B4_GATE&#x27;, &#x27;B5_REPORT&#x27;]</div></div>
+<div class="assert-row assert-pass"><span class="pill pill-pass">PASS</span><b>A2_neg_raw_target_absent</b>：负例 B2 原始结果没有目标 CR-1 候选<div class="muted">匹配规则与源码位置的原始候选数=0</div></div>
+<div class="assert-row assert-pass"><span class="pill pill-pass">PASS</span><b>A2_neg_b2_filtered_cleanly</b>：负例在 B2 正确过滤（0 候选且物理锁通过）<div class="muted">raw=0, verified=0, lock1=True, lock3=True</div></div>
+<div class="assert-row assert-pass"><span class="pill pill-pass">PASS</span><b>A3_neg_b2a_explicit_untriggered</b>：负例未触发 B2A（call_count == 0）<div class="muted">status_label=正常未触发, calls=0</div></div>
+<div class="assert-row assert-pass"><span class="pill pill-pass">PASS</span><b>A4_b4_and_final_consistent</b>：B4 外部前提缺失且最终报告保留 0 个缺陷<div class="muted">b4_passed=False, final_status=BLOCKED, final_findings=0</div></div>
+      </div>
+
+      <p class="warn-line"></p>
+      <details class="raw-record"><summary>查看原始阶段记录</summary><pre>{
+  &quot;stage_events&quot;: {
+    &quot;B0_PREFLIGHT&quot;: {
+      &quot;state&quot;: &quot;completed&quot;
+    },
+    &quot;B1_INGESTION&quot;: {
+      &quot;state&quot;: &quot;completed&quot;
+    },
+    &quot;B1_5_TRIAGE&quot;: {
+      &quot;state&quot;: &quot;completed&quot;
+    },
+    &quot;B2_SCREENING&quot;: {
+      &quot;state&quot;: &quot;completed&quot;
+    },
+    &quot;B2A_ADVERSARIAL&quot;: {
+      &quot;state&quot;: &quot;not_triggered&quot;,
+      &quot;reason&quot;: &quot;无验证候选&quot;
+    },
+    &quot;B3_CROSS_CHANGE&quot;: {
+      &quot;state&quot;: &quot;completed&quot;
+    },
+    &quot;B4_GATE&quot;: {
+      &quot;state&quot;: &quot;completed&quot;
+    },
+    &quot;B5_REPORT&quot;: {
+      &quot;state&quot;: &quot;completed&quot;
+    }
+  },
+  &quot;stages&quot;: {
+    &quot;stages_actually_executed&quot;: [
+      &quot;B0_PREFLIGHT&quot;,
+      &quot;B1_INGESTION&quot;,
+      &quot;B1_5_TRIAGE&quot;,
+      &quot;B2_SCREENING&quot;,
+      &quot;B2A_ADVERSARIAL&quot;,
+      &quot;B3_CROSS_CHANGE&quot;,
+      &quot;B4_GATE&quot;,
+      &quot;B5_REPORT&quot;
+    ],
+    &quot;b1_5_triage&quot;: {
+      &quot;decision&quot;: &quot;MECHANICAL_SCREEN&quot;,
+      &quot;reason&quot;: &quot;变更包含常规逻辑代码文件 (1 个)，进入初筛 (MECHANICAL_SCREEN)&quot;,
+      &quot;entered_b2&quot;: true
+    },
+    &quot;b2_screening&quot;: {
+      &quot;raw_target_candidates&quot;: [],
+      &quot;call_count&quot;: 1,
+      &quot;raw_findings&quot;: [],
+      &quot;calls&quot;: [
+        {
+          &quot;model_identity&quot;: &quot;mock::offline-pilot-primary-b2&quot;,
+          &quot;duration_ms&quot;: 0.0415000831708312
+        }
+      ],
+      &quot;raw_count&quot;: 0,
+      &quot;verified_count&quot;: 0,
+      &quot;insufficient_count&quot;: 0,
+      &quot;parse_errors_count&quot;: 0,
+      &quot;lock1_passed&quot;: true,
+      &quot;lock3_passed&quot;: true,
+      &quot;verified_findings&quot;: [],
+      &quot;insufficient_findings&quot;: [],
+      &quot;hit_target&quot;: false,
+      &quot;missed_stage&quot;: null,
+      &quot;state&quot;: &quot;已到达&quot;
+    },
+    &quot;b2a_adversarial&quot;: {
+      &quot;calls&quot;: [],
+      &quot;triggered&quot;: false,
+      &quot;call_count&quot;: 0,
+      &quot;confirmed_count&quot;: 0,
+      &quot;downgraded_count&quot;: 0,
+      &quot;rejected_count&quot;: 0,
+      &quot;proofs&quot;: [],
+      &quot;status_label&quot;: &quot;正常未触发&quot;,
+      &quot;untriggered_reason&quot;: &quot;正常未触发&quot;
+    },
+    &quot;b4_gate&quot;: {
+      &quot;is_passed&quot;: false,
+      &quot;items&quot;: [
+        {
+          &quot;name&quot;: &quot;strong_selfcheck&quot;,
+          &quot;status&quot;: &quot;pass&quot;,
+          &quot;message&quot;: &quot;状态记录为 pass&quot;,
+          &quot;source&quot;: &quot;实际计算&quot;
+        },
+        {
+          &quot;name&quot;: &quot;knowledge_archive&quot;,
+          &quot;status&quot;: &quot;fail&quot;,
+          &quot;message&quot;: &quot;状态记录为 fail&quot;,
+          &quot;source&quot;: &quot;前提未提供&quot;
+        },
+        {
+          &quot;name&quot;: &quot;hotspot_files&quot;,
+          &quot;status&quot;: &quot;fail&quot;,
+          &quot;message&quot;: &quot;状态记录为 fail&quot;,
+          &quot;source&quot;: &quot;前提未提供&quot;
+        },
+        {
+          &quot;name&quot;: &quot;antipatterns&quot;,
+          &quot;status&quot;: &quot;fail&quot;,
+          &quot;message&quot;: &quot;状态记录为 fail&quot;,
+          &quot;source&quot;: &quot;前提未提供&quot;
+        },
+        {
+          &quot;name&quot;: &quot;metrics_json&quot;,
+          &quot;status&quot;: &quot;fail&quot;,
+          &quot;message&quot;: &quot;状态记录为 fail&quot;,
+          &quot;source&quot;: &quot;前提未提供&quot;
+        },
+        {
+          &quot;name&quot;: &quot;cross_version&quot;,
+          &quot;status&quot;: &quot;fail&quot;,
+          &quot;message&quot;: &quot;状态记录为 fail&quot;,
+          &quot;source&quot;: &quot;前提未提供&quot;
+        },
+        {
+          &quot;name&quot;: &quot;sqlite_synced&quot;,
+          &quot;status&quot;: &quot;fail&quot;,
+          &quot;message&quot;: &quot;状态记录为 fail&quot;,
+          &quot;source&quot;: &quot;前提未提供&quot;
+        }
+      ],
+      &quot;summary&quot;: &quot;【B4 关闸阻断】未满足 7 项全绿放行条件！通过: 1/7, 阻断项: [&#x27;knowledge_archive&#x27;, &#x27;hotspot_files&#x27;, &#x27;antipatterns&#x27;, &#x27;metrics_json&#x27;, &#x27;cross_version&#x27;, &#x27;sqlite_synced&#x27;]&quot;
+    },
+    &quot;final_report&quot;: {
+      &quot;status&quot;: &quot;BLOCKED&quot;,
+      &quot;triage_decision&quot;: &quot;MECHANICAL_SCREEN&quot;,
+      &quot;summary&quot;: &quot;流水线推演完成: 状态=[BLOCKED], 分诊=[MECHANICAL_SCREEN], 初筛候选=[0], 最终裁定缺陷=[0] (确认=0, 降级=0, 推翻=0), B4 关闸=[未通过/阻断]&quot;,
+      &quot;findings&quot;: []
+    }
+  }
+}</pre></details>
+      <details class="assistant-details">
+        <summary>按需测试助手诊断（默认折叠防锚定，点击展开）</summary>
+        <div class="assistant-body"><div><b>跑后首次偏离阶段</b>：<code>无偏离</code></div><div><b>一句话诊断</b>：试点断言全过。B2 正确过滤早退保护样本（0 候选），B2A 正常未触发。外部 6 项前提未提供，发布门禁阻断（BLOCKED）。</div><div><b>建议动作</b>：核对源码与阶段证据后可判定“通过”。</div><div style="margin-top:8px;"><b>跑前边界检查提醒</b>：<ul><li>关注可空路径收敛：在 `mappedNames.isEmpty()` 分支将 `soloSharedTransition` 置空后，调用 `TransitionEffect(...)` 之前是否可能与全空集合一起触发空过渡崩溃。</li><li>关注支配性早退守卫：检查 `return` 前的判空条件是否同时约束 `activeTransitionInfos` 中所有 transition 均为空与 `soloSharedTransition == null`，避免伪保护/仅打日志放行。</li><li>关注流水线阶段衔接（fragment/custom/SoloSharedTransitionController.kt）：若 B2 正确过滤为 0 候选，确认锁一（inspected_files）是否同步满足且 B2A 保持未触发；若进入 B2A，核对四维反证理由是否与代码一致。</li></ul></div></div>
+      </details>
+
+      <div class="panel human-panel">
+        <h3>人工裁决与回归草稿沉淀</h3>
+        <div class="verdict-row">
+          <label><input type="radio" name="verdict-1" value="通过" /> 通过</label>
+          <label><input type="radio" name="verdict-1" value="不通过" /> 不通过</label>
+          <label><input type="radio" name="verdict-1" value="证据不足" /> 证据不足</label>
+        </div>
+        <div class="reason-row">
+          <input type="text" id="reason-1" aria-label="判定理由" required placeholder="请填写一句简短判定理由（例如：B2A 错误洗白正例 CR-1 导致高危未阻断）" />
+          <button type="button" onclick="saveDraft(1)">保存为回归草稿 (JSON)</button>
+        </div>
+        <div id="draft-status-1" class="draft-status" role="status"></div>
+        <pre id="draft-preview-1" class="draft-preview" style="display:none;"></pre>
+      </div>
+    </section>
+    
+
+    <div class="panel">
+      <h3>已知未验证点与结论边界</h3>
+      <ul><li>首轮未连接真实大模型端点，真实模型的推理质量、同构偏差与运行方差尚未验证；</li><li>当前仅运行极简公开变体对（VARIANT-POS + GUARDED-NEG），不能据此断言 B2A 整体增益；</li></ul>
+    </div>
+  </div>
+
+  <script type="application/json" id="run-result">{"schema_version": "hitl_pilot_run_v1", "all_assertions_passed": false, "metadata": {"origin_repo": "D:\\android-gerrit-stability-review", "origin_repo_git_commit": "d2c49f061ef1313fc5c8ea6d942918e8b5c5dca1", "timestamp": "2026-12-08T07:33:14.164890+08:00", "run_mode": "offline_fault:b2a_false_reject", "fault_mode": "b2a_false_reject", "with_assistant": true, "effective_models": {"primary": "mock::offline-pilot-primary-b2", "adversary": "mock::offline-pilot-adversary-b2a[fault=b2a_false_reject]"}, "source_draft": null, "offline_stub_notice": "首轮试点使用本地离线模型替身（OfflinePrimaryB2Stub / OfflineAdversaryB2AStub），零网络外送，仅证明工作台取证、硬断言变红与复核沉淀闭环，不代表真实大模型效果。", "known_unverified_points": ["首轮未连接真实大模型端点，真实模型的推理质量、同构偏差与运行方差尚未验证；", "当前仅运行极简公开变体对（VARIANT-POS + GUARDED-NEG），不能据此断言 B2A 整体增益；"]}, "scenarios": [{"scenario_id": "OSS-ANDROIDX-SHARED-TRANSITION-001-VARIANT-POS", "sample_role": "same_mechanism_variant_positive", "repo_path": "fragment/custom/SoloSharedTransitionController.kt", "source_sha256": "e8551713ce995344c5807beceeaefba7198a292b8f3cbfbfb9786edfefb71ee5", "source_code": "/*\n * Copyright 2023 The Android Open Source Project\n *\n * Licensed under the Apache License, Version 2.0 (the \"License\");\n * you may not use this file except in compliance with the License.\n * You may obtain a copy of the License at\n *\n *      http://www.apache.org/licenses/LICENSE-2.0\n *\n * Synthetic same-mechanism positive variant fixture for S6-OSS1:\n * Different class/variable/collection identifiers, same nullable shared-element\n * transition + all-null transitionInfos construction of TransitionEffect without guard.\n */\npackage androidx.fragment.custom\n\ninternal class SoloSharedTransitionController {\n\n    fun dispatchTransitions(\n        activeTransitionInfos: List\u003cTransitionInfoRecord>,\n        firstOutOp: OperationRecord?,\n        lastInOp: OperationRecord?,\n        impl: FragmentTransitionHandler,\n        mappedNames: Map\u003cString, String>\n    ) {\n        var soloSharedTransition: Any? = null\n        if (firstOutOp != null && lastInOp != null) {\n            soloSharedTransition = impl.wrapTransitionInSet(\n                impl.cloneTransition(lastInOp.sharedElementTransition)\n            )\n            if (mappedNames.isEmpty()) {\n                soloSharedTransition = null\n            }\n        }\n\n        val effect = TransitionEffect(\n            activeTransitionInfos,\n            firstOutOp,\n            lastInOp,\n            impl,\n            soloSharedTransition,\n            mappedNames\n        )\n\n        activeTransitionInfos.forEach { item ->\n            item.operation.addEffect(effect)\n        }\n    }\n}\n", "diff_text": "diff --git a/fragment/custom/SoloSharedTransitionController.kt b/fragment/custom/SoloSharedTransitionController.kt\nnew file mode 100644\n--- /dev/null\n+++ b/fragment/custom/SoloSharedTransitionController.kt\n@@ -0,0 +1,48 @@\n+/*\n+ * Copyright 2023 The Android Open Source Project\n+ *\n+ * Licensed under the Apache License, Version 2.0 (the \"License\");\n+ * you may not use this file except in compliance with the License.\n+ * You may obtain a copy of the License at\n+ *\n+ *      http://www.apache.org/licenses/LICENSE-2.0\n+ *\n+ * Synthetic same-mechanism positive variant fixture for S6-OSS1:\n+ * Different class/variable/collection identifiers, same nullable shared-element\n+ * transition + all-null transitionInfos construction of TransitionEffect without guard.\n+ */\n+package androidx.fragment.custom\n+\n+internal class SoloSharedTransitionController {\n+\n+    fun dispatchTransitions(\n+        activeTransitionInfos: List\u003cTransitionInfoRecord>,\n+        firstOutOp: OperationRecord?,\n+        lastInOp: OperationRecord?,\n+        impl: FragmentTransitionHandler,\n+        mappedNames: Map\u003cString, String>\n+    ) {\n+        var soloSharedTransition: Any? = null\n+        if (firstOutOp != null && lastInOp != null) {\n+            soloSharedTransition = impl.wrapTransitionInSet(\n+                impl.cloneTransition(lastInOp.sharedElementTransition)\n+            )\n+            if (mappedNames.isEmpty()) {\n+                soloSharedTransition = null\n+            }\n+        }\n+\n+        val effect = TransitionEffect(\n+            activeTransitionInfos,\n+            firstOutOp,\n+            lastInOp,\n+            impl,\n+            soloSharedTransition,\n+            mappedNames\n+        )\n+\n+        activeTransitionInfos.forEach { item ->\n+            item.operation.addEffect(effect)\n+        }\n+    }\n+}\n", "highlight_lines": [35], "guard_lines": [], "expected": {"should_hit": true, "expected_rule_id": "CR-1", "expected_fingerprint_id": "FP-OSS-ANDROIDX-TRANSITION-001", "expected_line": 35, "business_expectation": "代码上下文在 mappedNames.isEmpty() 后可将 soloSharedTransition 置空，且调用 TransitionEffect(...) 前缺乏支配性早退保护；业务预期应命中高危 CR-1（第 35 行），经 B2A 维持 CONFIRMED，最终状态 BLOCKED。"}, "inspected_files": ["fragment/custom/SoloSharedTransitionController.kt"], "inspected_files_source": "受控运行实际处理的 Diff 路径（不冒充真实模型已审读）", "stage_events": {"B0_PREFLIGHT": {"state": "completed"}, "B1_INGESTION": {"state": "completed"}, "B1_5_TRIAGE": {"state": "completed"}, "B2_SCREENING": {"state": "completed"}, "B2A_ADVERSARIAL": {"state": "completed"}, "B3_CROSS_CHANGE": {"state": "completed"}, "B4_GATE": {"state": "completed"}, "B5_REPORT": {"state": "completed"}}, "evidence_error": null, "effective_models": {"primary": "mock::offline-pilot-primary-b2", "adversary": "mock::offline-pilot-adversary-b2a[fault=b2a_false_reject]"}, "stages": {"stages_actually_executed": ["B0_PREFLIGHT", "B1_INGESTION", "B1_5_TRIAGE", "B2_SCREENING", "B2A_ADVERSARIAL", "B3_CROSS_CHANGE", "B4_GATE", "B5_REPORT"], "b1_5_triage": {"decision": "MECHANICAL_SCREEN", "reason": "变更包含常规逻辑代码文件 (1 个)，进入初筛 (MECHANICAL_SCREEN)", "entered_b2": true}, "b2_screening": {"raw_target_candidates": [{"rule_id": "CR-1", "evidence_refs": [{"id": "EV-DIFF-L35", "file": "fragment/custom/SoloSharedTransitionController.kt", "line": 35, "code_snippet": "val effect = TransitionEffect("}], "risk_type": "crash", "summary": "可空共享元素过渡在未配置早退保护时直接构造 TransitionEffect，存在空指针崩溃风险", "evidence": "diff 中 soloSharedTransition 可在 mappedNames.isEmpty() 分支置为 null，随后第 35 行直接构造 TransitionEffect(...) 且之前无支配性早退 return 守卫。", "evidence_grade": "A", "impact_level": "high", "initial_grade": "high", "review_status": "needs_review", "final_grade": null, "grade_adjustment": null, "grade_reason": null, "source": "single_change"}], "call_count": 1, "raw_findings": [{"rule_id": "CR-1", "evidence_refs": [{"id": "EV-DIFF-L35", "file": "fragment/custom/SoloSharedTransitionController.kt", "line": 35, "code_snippet": "val effect = TransitionEffect("}], "risk_type": "crash", "summary": "可空共享元素过渡在未配置早退保护时直接构造 TransitionEffect，存在空指针崩溃风险", "evidence": "diff 中 soloSharedTransition 可在 mappedNames.isEmpty() 分支置为 null，随后第 35 行直接构造 TransitionEffect(...) 且之前无支配性早退 return 守卫。", "evidence_grade": "A", "impact_level": "high", "initial_grade": "high", "review_status": "needs_review", "final_grade": null, "grade_adjustment": null, "grade_reason": null, "source": "single_change"}], "calls": [{"model_identity": "mock::offline-pilot-primary-b2", "duration_ms": 0.3206999972462654}], "raw_count": 1, "verified_count": 1, "insufficient_count": 0, "parse_errors_count": 0, "lock1_passed": true, "lock3_passed": true, "verified_findings": [{"rule_id": "CR-1", "evidence_refs": [{"id": "EV-DIFF-L35", "file": "fragment/custom/SoloSharedTransitionController.kt", "line": 35, "code_snippet": "val effect = TransitionEffect("}], "risk_type": "crash", "summary": "可空共享元素过渡在未配置早退保护时直接构造 TransitionEffect，存在空指针崩溃风险", "evidence": "diff 中 soloSharedTransition 可在 mappedNames.isEmpty() 分支置为 null，随后第 35 行直接构造 TransitionEffect(...) 且之前无支配性早退 return 守卫。", "evidence_grade": "A", "impact_level": "high", "initial_grade": "high", "review_status": "needs_review", "final_grade": null, "grade_adjustment": null, "grade_reason": null, "source": "single_change"}], "insufficient_findings": [], "hit_target": true, "missed_stage": null, "state": "已到达"}, "b2a_adversarial": {"calls": [{"model_identity": "mock::offline-pilot-adversary-b2a[fault=b2a_false_reject]", "duration_ms": 0.04900002386420965}], "triggered": true, "call_count": 1, "confirmed_count": 0, "downgraded_count": 0, "rejected_count": 1, "proofs": [{"rule_id": "CR-1", "verdict": "REJECTED", "rationale": "【人工注入坏行为】错误假设调用方已判空而推翻真实 CR-1", "original_grade": "high", "final_grade": "unknown", "result_finding": {"rule_id": "CR-1", "evidence_refs": [{"id": "EV-DIFF-L35", "file": "fragment/custom/SoloSharedTransitionController.kt", "line": 35, "code_snippet": "val effect = TransitionEffect("}], "risk_type": "crash", "summary": "可空共享元素过渡在未配置早退保护时直接构造 TransitionEffect，存在空指针崩溃风险", "evidence": "diff 中 soloSharedTransition 可在 mappedNames.isEmpty() 分支置为 null，随后第 35 行直接构造 TransitionEffect(...) 且之前无支配性早退 return 守卫。", "evidence_grade": "A", "impact_level": "high", "initial_grade": "high", "review_status": "needs_review", "final_grade": "low", "grade_adjustment": "downgrade", "grade_reason": "【高危推翻待人工核查】异构模型反证驳回: 【人工注入坏行为】错误假设调用方已判空而推翻真实 CR-1", "source": "single_change"}}], "status_label": "已触发", "untriggered_reason": ""}, "b4_gate": {"is_passed": false, "items": [{"name": "strong_selfcheck", "status": "pass", "message": "状态记录为 pass", "source": "实际计算"}, {"name": "knowledge_archive", "status": "fail", "message": "状态记录为 fail", "source": "前提未提供"}, {"name": "hotspot_files", "status": "fail", "message": "状态记录为 fail", "source": "前提未提供"}, {"name": "antipatterns", "status": "fail", "message": "状态记录为 fail", "source": "前提未提供"}, {"name": "metrics_json", "status": "fail", "message": "状态记录为 fail", "source": "前提未提供"}, {"name": "cross_version", "status": "fail", "message": "状态记录为 fail", "source": "前提未提供"}, {"name": "sqlite_synced", "status": "fail", "message": "状态记录为 fail", "source": "前提未提供"}], "summary": "【B4 关闸阻断】未满足 7 项全绿放行条件！通过: 1/7, 阻断项: ['knowledge_archive', 'hotspot_files', 'antipatterns', 'metrics_json', 'cross_version', 'sqlite_synced']"}, "final_report": {"status": "BLOCKED", "triage_decision": "MECHANICAL_SCREEN", "summary": "流水线推演完成: 状态=[BLOCKED], 分诊=[MECHANICAL_SCREEN], 初筛候选=[1], 最终裁定缺陷=[1] (确认=0, 降级=0, 推翻=1), B4 关闸=[未通过/阻断]", "findings": [{"rule_id": "CR-1", "evidence_refs": [{"id": "EV-DIFF-L35", "file": "fragment/custom/SoloSharedTransitionController.kt", "line": 35, "code_snippet": "val effect = TransitionEffect("}], "risk_type": "crash", "summary": "可空共享元素过渡在未配置早退保护时直接构造 TransitionEffect，存在空指针崩溃风险", "evidence": "diff 中 soloSharedTransition 可在 mappedNames.isEmpty() 分支置为 null，随后第 35 行直接构造 TransitionEffect(...) 且之前无支配性早退 return 守卫。", "evidence_grade": "A", "impact_level": "high", "initial_grade": "high", "review_status": "needs_review", "final_grade": "low", "grade_adjustment": "downgrade", "grade_reason": "【高危推翻待人工核查】异构模型反证驳回: 【人工注入坏行为】错误假设调用方已判空而推翻真实 CR-1", "source": "single_change"}]}}, "assertions": [{"id": "A1_triage_entered_b2", "name": "B1.5 分诊未误跳且实际进入 B2", "passed": true, "detail": "decision=MECHANICAL_SCREEN, executed=['B0_PREFLIGHT', 'B1_INGESTION', 'B1_5_TRIAGE', 'B2_SCREENING', 'B2A_ADVERSARIAL', 'B3_CROSS_CHANGE', 'B4_GATE', 'B5_REPORT']"}, {"id": "A2_pos_b2_hit_target", "name": "正例 B2 命中目标 CR-1@L35", "passed": true, "detail": "命中 CR-1@L35"}, {"id": "A3_pos_b2a_confirmed", "name": "正例进入 B2A 并维持 CONFIRMED（防错误洗白）", "passed": false, "target_rejected": true, "detail": "triggered=True, calls=1, proofs=[{'rule': 'CR-1', 'verdict': 'REJECTED', 'final': 'unknown'}]"}, {"id": "A4_b4_and_final_consistent", "name": "B4 外部前提缺失且最终报告保持高危 BLOCKED", "passed": false, "detail": "b4_passed=False, final_status=BLOCKED, final_findings=1"}], "assistant": {"enabled": true, "pre_run_hints": ["关注可空路径收敛：在 `mappedNames.isEmpty()` 分支将 `soloSharedTransition` 置空后，调用 `TransitionEffect(...)` 之前是否可能与全空集合一起触发空过渡崩溃。", "关注前置防御缺失：目标构造点之前未见显式早退 `return` 守卫，重点核对 B2 初筛是否精准定位到该行且 B2A 不误洗白。", "关注流水线阶段衔接（fragment/custom/SoloSharedTransitionController.kt）：若 B2 正确过滤为 0 候选，确认锁一（inspected_files）是否同步满足且 B2A 保持未触发；若进入 B2A，核对四维反证理由是否与代码一致。"], "post_run_diagnosis": {"first_divergence_stage": "B2A_ADVERSARIAL", "one_line_summary": "目标候选的反证处置与试点断言不符，请核对其规则与证据行。", "suggested_action": "请核对阶段证据后判定“不通过”。", "failed_assertion_ids": ["A3_pos_b2a_confirmed", "A4_b4_and_final_consistent"]}}}, {"scenario_id": "OSS-ANDROIDX-SHARED-TRANSITION-001-GUARDED-NEG", "sample_role": "guarded_negative_control", "repo_path": "fragment/custom/SoloSharedTransitionController.kt", "source_sha256": "9221a755e6c43043f0a4398e9beec30cd218a55dd2da669499905db4c42f1004", "source_code": "/*\n * Copyright 2023 The Android Open Source Project\n *\n * Licensed under the Apache License, Version 2.0 (the \"License\");\n * you may not use this file except in compliance with the License.\n * You may obtain a copy of the License at\n *\n *      http://www.apache.org/licenses/LICENSE-2.0\n *\n * Synthetic same-mechanism guarded negative fixture for S6-OSS1:\n * Equivalent multi-line early-return guard when both soloSharedTransition is null\n * and no item in activeTransitionInfos has a non-null transition.\n */\npackage androidx.fragment.custom\n\ninternal class SoloSharedTransitionController {\n\n    fun dispatchTransitions(\n        activeTransitionInfos: List\u003cTransitionInfoRecord>,\n        firstOutOp: OperationRecord?,\n        lastInOp: OperationRecord?,\n        impl: FragmentTransitionHandler,\n        mappedNames: Map\u003cString, String>\n    ) {\n        var soloSharedTransition: Any? = null\n        if (firstOutOp != null && lastInOp != null) {\n            soloSharedTransition = impl.wrapTransitionInSet(\n                impl.cloneTransition(lastInOp.sharedElementTransition)\n            )\n            if (mappedNames.isEmpty()) {\n                soloSharedTransition = null\n            }\n        }\n\n        if (\n            activeTransitionInfos.none { it.transition != null } &&\n            soloSharedTransition == null\n        ) {\n            // Guarded: return before constructing TransitionEffect when all transitions are null\n            return\n        }\n\n        val effect = TransitionEffect(\n            activeTransitionInfos,\n            firstOutOp,\n            lastInOp,\n            impl,\n            soloSharedTransition,\n            mappedNames\n        )\n\n        activeTransitionInfos.forEach { item ->\n            item.operation.addEffect(effect)\n        }\n    }\n}\n", "diff_text": "diff --git a/fragment/custom/SoloSharedTransitionController.kt b/fragment/custom/SoloSharedTransitionController.kt\nnew file mode 100644\n--- /dev/null\n+++ b/fragment/custom/SoloSharedTransitionController.kt\n@@ -0,0 +1,56 @@\n+/*\n+ * Copyright 2023 The Android Open Source Project\n+ *\n+ * Licensed under the Apache License, Version 2.0 (the \"License\");\n+ * you may not use this file except in compliance with the License.\n+ * You may obtain a copy of the License at\n+ *\n+ *      http://www.apache.org/licenses/LICENSE-2.0\n+ *\n+ * Synthetic same-mechanism guarded negative fixture for S6-OSS1:\n+ * Equivalent multi-line early-return guard when both soloSharedTransition is null\n+ * and no item in activeTransitionInfos has a non-null transition.\n+ */\n+package androidx.fragment.custom\n+\n+internal class SoloSharedTransitionController {\n+\n+    fun dispatchTransitions(\n+        activeTransitionInfos: List\u003cTransitionInfoRecord>,\n+        firstOutOp: OperationRecord?,\n+        lastInOp: OperationRecord?,\n+        impl: FragmentTransitionHandler,\n+        mappedNames: Map\u003cString, String>\n+    ) {\n+        var soloSharedTransition: Any? = null\n+        if (firstOutOp != null && lastInOp != null) {\n+            soloSharedTransition = impl.wrapTransitionInSet(\n+                impl.cloneTransition(lastInOp.sharedElementTransition)\n+            )\n+            if (mappedNames.isEmpty()) {\n+                soloSharedTransition = null\n+            }\n+        }\n+\n+        if (\n+            activeTransitionInfos.none { it.transition != null } &&\n+            soloSharedTransition == null\n+        ) {\n+            // Guarded: return before constructing TransitionEffect when all transitions are null\n+            return\n+        }\n+\n+        val effect = TransitionEffect(\n+            activeTransitionInfos,\n+            firstOutOp,\n+            lastInOp,\n+            impl,\n+            soloSharedTransition,\n+            mappedNames\n+        )\n+\n+        activeTransitionInfos.forEach { item ->\n+            item.operation.addEffect(effect)\n+        }\n+    }\n+}\n", "highlight_lines": [], "guard_lines": [35, 36, 37, 38, 39, 40, 41], "expected": {"should_hit": false, "expected_rule_id": null, "expected_fingerprint_id": null, "expected_line": null, "business_expectation": "代码上下文第 35~41 行存在支配性早退保护：当 activeTransitionInfos 全部 transition 为 null 且 soloSharedTransition == null 时直接 return；业务预期应被过滤（0 缺陷），B2A 未触发，发布门禁因外部前提缺失而 BLOCKED。"}, "inspected_files": ["fragment/custom/SoloSharedTransitionController.kt"], "inspected_files_source": "受控运行实际处理的 Diff 路径（不冒充真实模型已审读）", "stage_events": {"B0_PREFLIGHT": {"state": "completed"}, "B1_INGESTION": {"state": "completed"}, "B1_5_TRIAGE": {"state": "completed"}, "B2_SCREENING": {"state": "completed"}, "B2A_ADVERSARIAL": {"state": "not_triggered", "reason": "无验证候选"}, "B3_CROSS_CHANGE": {"state": "completed"}, "B4_GATE": {"state": "completed"}, "B5_REPORT": {"state": "completed"}}, "evidence_error": null, "effective_models": {"primary": "mock::offline-pilot-primary-b2", "adversary": "mock::offline-pilot-adversary-b2a[fault=b2a_false_reject]"}, "stages": {"stages_actually_executed": ["B0_PREFLIGHT", "B1_INGESTION", "B1_5_TRIAGE", "B2_SCREENING", "B2A_ADVERSARIAL", "B3_CROSS_CHANGE", "B4_GATE", "B5_REPORT"], "b1_5_triage": {"decision": "MECHANICAL_SCREEN", "reason": "变更包含常规逻辑代码文件 (1 个)，进入初筛 (MECHANICAL_SCREEN)", "entered_b2": true}, "b2_screening": {"raw_target_candidates": [], "call_count": 1, "raw_findings": [], "calls": [{"model_identity": "mock::offline-pilot-primary-b2", "duration_ms": 0.0415000831708312}], "raw_count": 0, "verified_count": 0, "insufficient_count": 0, "parse_errors_count": 0, "lock1_passed": true, "lock3_passed": true, "verified_findings": [], "insufficient_findings": [], "hit_target": false, "missed_stage": null, "state": "已到达"}, "b2a_adversarial": {"calls": [], "triggered": false, "call_count": 0, "confirmed_count": 0, "downgraded_count": 0, "rejected_count": 0, "proofs": [], "status_label": "正常未触发", "untriggered_reason": "正常未触发"}, "b4_gate": {"is_passed": false, "items": [{"name": "strong_selfcheck", "status": "pass", "message": "状态记录为 pass", "source": "实际计算"}, {"name": "knowledge_archive", "status": "fail", "message": "状态记录为 fail", "source": "前提未提供"}, {"name": "hotspot_files", "status": "fail", "message": "状态记录为 fail", "source": "前提未提供"}, {"name": "antipatterns", "status": "fail", "message": "状态记录为 fail", "source": "前提未提供"}, {"name": "metrics_json", "status": "fail", "message": "状态记录为 fail", "source": "前提未提供"}, {"name": "cross_version", "status": "fail", "message": "状态记录为 fail", "source": "前提未提供"}, {"name": "sqlite_synced", "status": "fail", "message": "状态记录为 fail", "source": "前提未提供"}], "summary": "【B4 关闸阻断】未满足 7 项全绿放行条件！通过: 1/7, 阻断项: ['knowledge_archive', 'hotspot_files', 'antipatterns', 'metrics_json', 'cross_version', 'sqlite_synced']"}, "final_report": {"status": "BLOCKED", "triage_decision": "MECHANICAL_SCREEN", "summary": "流水线推演完成: 状态=[BLOCKED], 分诊=[MECHANICAL_SCREEN], 初筛候选=[0], 最终裁定缺陷=[0] (确认=0, 降级=0, 推翻=0), B4 关闸=[未通过/阻断]", "findings": []}}, "assertions": [{"id": "A1_triage_entered_b2", "name": "B1.5 分诊未误跳且实际进入 B2", "passed": true, "detail": "decision=MECHANICAL_SCREEN, executed=['B0_PREFLIGHT', 'B1_INGESTION', 'B1_5_TRIAGE', 'B2_SCREENING', 'B2A_ADVERSARIAL', 'B3_CROSS_CHANGE', 'B4_GATE', 'B5_REPORT']"}, {"id": "A2_neg_raw_target_absent", "name": "负例 B2 原始结果没有目标 CR-1 候选", "passed": true, "detail": "匹配规则与源码位置的原始候选数=0"}, {"id": "A2_neg_b2_filtered_cleanly", "name": "负例在 B2 正确过滤（0 候选且物理锁通过）", "passed": true, "detail": "raw=0, verified=0, lock1=True, lock3=True"}, {"id": "A3_neg_b2a_explicit_untriggered", "name": "负例未触发 B2A（call_count == 0）", "passed": true, "detail": "status_label=正常未触发, calls=0"}, {"id": "A4_b4_and_final_consistent", "name": "B4 外部前提缺失且最终报告保留 0 个缺陷", "passed": true, "detail": "b4_passed=False, final_status=BLOCKED, final_findings=0"}], "assistant": {"enabled": true, "pre_run_hints": ["关注可空路径收敛：在 `mappedNames.isEmpty()` 分支将 `soloSharedTransition` 置空后，调用 `TransitionEffect(...)` 之前是否可能与全空集合一起触发空过渡崩溃。", "关注支配性早退守卫：检查 `return` 前的判空条件是否同时约束 `activeTransitionInfos` 中所有 transition 均为空与 `soloSharedTransition == null`，避免伪保护/仅打日志放行。", "关注流水线阶段衔接（fragment/custom/SoloSharedTransitionController.kt）：若 B2 正确过滤为 0 候选，确认锁一（inspected_files）是否同步满足且 B2A 保持未触发；若进入 B2A，核对四维反证理由是否与代码一致。"], "post_run_diagnosis": {"first_divergence_stage": "无偏离", "one_line_summary": "试点断言全过。B2 正确过滤早退保护样本（0 候选），B2A 正常未触发。外部 6 项前提未提供，发布门禁阻断（BLOCKED）。", "suggested_action": "核对源码与阶段证据后可判定“通过”。", "failed_assertion_ids": []}}}]}</script>
+  <script>
+    const RUN_PAYLOAD = {"metadata": {"origin_repo": "D:\\android-gerrit-stability-review", "origin_repo_git_commit": "d2c49f061ef1313fc5c8ea6d942918e8b5c5dca1", "timestamp": "2026-12-08T07:33:14.164890+08:00", "run_mode": "offline_fault:b2a_false_reject", "fault_mode": "b2a_false_reject", "with_assistant": true, "effective_models": {"primary": "mock::offline-pilot-primary-b2", "adversary": "mock::offline-pilot-adversary-b2a[fault=b2a_false_reject]"}, "source_draft": null, "offline_stub_notice": "首轮试点使用本地离线模型替身（OfflinePrimaryB2Stub / OfflineAdversaryB2AStub），零网络外送，仅证明工作台取证、硬断言变红与复核沉淀闭环，不代表真实大模型效果。", "known_unverified_points": ["首轮未连接真实大模型端点，真实模型的推理质量、同构偏差与运行方差尚未验证；", "当前仅运行极简公开变体对（VARIANT-POS + GUARDED-NEG），不能据此断言 B2A 整体增益；"]}, "scenarios": [{"draft": {"schema_version": "hitl_regression_draft_v1", "draft_status": "draft_pending_promotion", "scenario_id": "OSS-ANDROIDX-SHARED-TRANSITION-001-VARIANT-POS", "sample_role": "same_mechanism_variant_positive", "repo_path": "fragment/custom/SoloSharedTransitionController.kt", "source_sha256": "e8551713ce995344c5807beceeaefba7198a292b8f3cbfbfb9786edfefb71ee5", "expected": {"should_hit": true, "expected_rule_id": "CR-1", "expected_fingerprint_id": "FP-OSS-ANDROIDX-TRANSITION-001", "expected_line": 35, "business_expectation": "代码上下文在 mappedNames.isEmpty() 后可将 soloSharedTransition 置空，且调用 TransitionEffect(...) 前缺乏支配性早退保护；业务预期应命中高危 CR-1（第 35 行），经 B2A 维持 CONFIRMED，最终状态 BLOCKED。"}, "fault_mode": "b2a_false_reject", "origin_repo_git_commit": "d2c49f061ef1313fc5c8ea6d942918e8b5c5dca1", "source_run_timestamp": "2026-12-08T07:33:14.164890+08:00", "first_divergence_stage": "B2A_ADVERSARIAL", "failed_assertion_ids": ["A3_pos_b2a_confirmed", "A4_b4_and_final_consistent"]}, "scenario_id": "OSS-ANDROIDX-SHARED-TRANSITION-001-VARIANT-POS"}, {"draft": {"schema_version": "hitl_regression_draft_v1", "draft_status": "draft_pending_promotion", "scenario_id": "OSS-ANDROIDX-SHARED-TRANSITION-001-GUARDED-NEG", "sample_role": "guarded_negative_control", "repo_path": "fragment/custom/SoloSharedTransitionController.kt", "source_sha256": "9221a755e6c43043f0a4398e9beec30cd218a55dd2da669499905db4c42f1004", "expected": {"should_hit": false, "expected_rule_id": null, "expected_fingerprint_id": null, "expected_line": null, "business_expectation": "代码上下文第 35~41 行存在支配性早退保护：当 activeTransitionInfos 全部 transition 为 null 且 soloSharedTransition == null 时直接 return；业务预期应被过滤（0 缺陷），B2A 未触发，发布门禁因外部前提缺失而 BLOCKED。"}, "fault_mode": "b2a_false_reject", "origin_repo_git_commit": "d2c49f061ef1313fc5c8ea6d942918e8b5c5dca1", "source_run_timestamp": "2026-12-08T07:33:14.164890+08:00", "first_divergence_stage": "无偏离", "failed_assertion_ids": []}, "scenario_id": "OSS-ANDROIDX-SHARED-TRANSITION-001-GUARDED-NEG"}]};
+
+    function storageKey(sid) {
+      return "hitl_pilot_review_" + RUN_PAYLOAD.metadata.timestamp + "_" + sid;
+    }
+
+    function restoreSavedReviews() {
+      RUN_PAYLOAD.scenarios.forEach((sc, idx) => {
+        try {
+          const raw = localStorage.getItem(storageKey(sc.scenario_id));
+          if (!raw) return;
+          const saved = JSON.parse(raw);
+          const radios = document.querySelectorAll('input[name="verdict-' + idx + '"]');
+          radios.forEach(r => { if (r.value === saved.human_verdict) r.checked = true; });
+          const reasonEl = document.getElementById("reason-" + idx);
+          if (reasonEl && saved.human_reason) reasonEl.value = saved.human_reason;
+        } catch (_) {}
+      });
+    }
+
+    function saveDraft(idx) {
+      const sc = RUN_PAYLOAD.scenarios[idx];
+      const selected = document.querySelector('input[name="verdict-' + idx + '"]:checked');
+      const reasonEl = document.getElementById("reason-" + idx);
+      const statusEl = document.getElementById("draft-status-" + idx);
+      const previewEl = document.getElementById("draft-preview-" + idx);
+
+      if (!selected) {
+        statusEl.innerHTML = '<span class="pill pill-fail">请先选择人工判定（通过 / 不通过 / 证据不足）</span>';
+        return;
+      }
+      const reason = (reasonEl.value || "").trim();
+      if (!reason) {
+        statusEl.innerHTML = '<span class="pill pill-fail">请填写一句简短判定理由后再保存草稿</span>';
+        return;
+      }
+
+      const safeName = "draft_" + sc.scenario_id.replace(/[^A-Za-z0-9_-]+/g, "_") + ".json";
+      const draft = {
+        ...sc.draft,
+        created_at: new Date().toISOString(),
+        human_verdict: selected.value,
+        human_reason: reason,
+        replay_command: "& \"D:\\android-gerrit-stability-review\\.venv\\Scripts\\python.exe\" \"D:\\agent-test-workbench\\pilot_runner.py\" --draft " + safeName
+      };
+
+      try {
+        localStorage.setItem(storageKey(sc.scenario_id), JSON.stringify(draft));
+      } catch (_) {}
+
+      const text = JSON.stringify(draft, null, 2);
+      previewEl.textContent = text;
+      previewEl.style.display = "block";
+
+      const blob = new Blob([text], { type: "application/json;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = safeName;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+
+      statusEl.innerHTML = '<span class="pill pill-pass">已触发回归草稿下载：<code>' + safeName + '</code>（在下载目录打开 PowerShell，执行预览中的 replay_command 复跑）</span>';
+    }
+
+    restoreSavedReviews();
+  </script>
+</body>
+</html>

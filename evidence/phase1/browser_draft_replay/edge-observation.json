@@ -1,0 +1,46 @@
+{
+  "browser": "Edg/158.0.4370.61",
+  "download": "D:\\agent-test-workbench\\runs\\c3_seal_1796686390817\\edge-run-ZLksBx\\downloads\\draft_OSS-ANDROIDX-SHARED-TRANSITION-001-VARIANT-POS.json",
+  "widths": [
+    1440,
+    390
+  ],
+  "layout": [
+    {
+      "state": "collapsed",
+      "innerWidth": 1440,
+      "scrollWidth": 1425
+    },
+    {
+      "state": "collapsed",
+      "innerWidth": 390,
+      "scrollWidth": 375
+    },
+    {
+      "state": "expanded",
+      "innerWidth": 1440,
+      "scrollWidth": 1425
+    },
+    {
+      "state": "expanded",
+      "innerWidth": 390,
+      "scrollWidth": 375
+    },
+    {
+      "state": "expanded-with-preview",
+      "innerWidth": 1440,
+      "scrollWidth": 1425
+    },
+    {
+      "state": "expanded-with-preview",
+      "innerWidth": 390,
+      "scrollWidth": 375
+    }
+  ],
+  "expandedDetails": 6,
+  "panelsExpanded": [
+    "assistant-details",
+    "raw-record"
+  ],
+  "errors": []
+}
