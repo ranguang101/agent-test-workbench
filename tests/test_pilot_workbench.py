@@ -672,6 +672,39 @@ def test_public_all_and_sealed_draft(tmp_path):
     )
 
 
+def test_labeled_bridge_lock_failure_diagnosis(tmp_path):
+    folder = tmp_path / "paper"
+    assert bridge(folder, "prepare", "--scenario", "VARIANT-POS", "--with-assistant") == 0
+    baseline = paper(PILOT_DIR / "evidence/phase1/baseline", "run_result")
+    positive = next(s for s in baseline["scenarios"] if s["expected"]["should_hit"])
+    original = positive["stages"]["b2_screening"]["verified_findings"][0]["evidence_refs"][0]
+    finding = finding_for(original["file"])
+    finding["evidence_refs"][0].update(line=original["line"], code_snippet=original["code_snippet"])
+    b2_answer(folder, original["file"], [finding], inspected=False)
+    assert bridge(folder, "validate-b2") == 0
+    counter_answer(folder, "CONFIRMED")
+    assert bridge(folder, "finalize") == 1
+    record, = paper(folder / "report", "run_result")["scenarios"]
+    assert record["stages"]["b2_screening"]["lock1_passed"] is False
+    diagnosis = record["assistant"]["post_run_diagnosis"]
+    assert diagnosis["failed_assertion_ids"] == ["B2_contract_locks"]
+    assert diagnosis["first_divergence_stage"] == "B2_SCREENING"
+
+
+def test_skill_host_contract():
+    skill = (PILOT_DIR / "skills/ai-test-workbench/SKILL.md").read_text(encoding="utf8")
+    _, header, body = skill.split("---", 2)
+    assert "name: ai-test-workbench" in header.splitlines()
+    for trigger in ("使用 AI 测试能力", "AI 测试能力", "ai测试能力", "aaai 测试能力",
+                    "评估测试...项目", "稳定性测试台", "唤醒推演测试", "推演评测"):
+        assert trigger in header
+    for command in ("prepare", "validate-b2", "finalize"):
+        assert f"pilot_runner.py {command} --run-dir" in body
+    for role in ("B2 Stability Screener", "B2A Adversarial Verifier"):
+        assert f'invoke_subagent(TypeName="research", Model="flash", Role="{role}"' in body
+    assert "conversationId" in body and "session_id 必须不同" in body
+
+
 def test_chunked_git_inputs_and_default_selection(tmp_path):
     import subprocess
 

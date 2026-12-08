@@ -147,6 +147,8 @@ def diagnose_run_record(record: Dict[str, Any]) -> Dict[str, Any]:
         advice = "核对源码与阶段证据后可判定“通过”。"
     elif not b15.get("entered_b2"):
         stage, summary = "B1_5_TRIAGE", "分诊后未进入 B2 初筛。"
+    elif any(i.startswith("B2_") for i in failed_ids):
+        stage, summary = "B2_SCREENING", "B2 契约锁校验失败，请核对实际申报的审读路径与敏感特征安全解释。"
     elif should_hit and not b2.get("hit_target"):
         cutoff = b2a.get("status_label") == "B2.5 截断" or bool(b2.get("raw_target_candidates"))
         stage = "B2_5_EVIDENCE_GATE" if cutoff else "B2_SCREENING"

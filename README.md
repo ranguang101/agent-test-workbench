@@ -1,4 +1,4 @@
-# 稳定性推演测试工作台 · 一期
+# 稳定性推演测试工作台
 
 使用公开 AndroidX 正负样本对运行稳定性推演，沿 B1.5 分诊、B2 初筛与证据门、B2A 反证和 B4 发布门禁定位首次偏离。在复核页核对源码、断言和阶段记录后，可填写人工判定并下载草稿复跑。[基线复核页](evidence/phase1/baseline/review.html) · [一期实施方案](docs/稳定性推演测试工作台一期实施方案.md)
 
@@ -14,6 +14,9 @@
 | `docs/`、`reference/pilot-codex/` | 方案、试点报告与选型参考 |
 | `evidence/phase1/`、`SHA256SUMS.txt` | 一期入选证据与按原始字节计算的 SHA-256 清单 |
 | `runs/` | 忽略的本地运行目录 |
+| `agent_bridge.py`、`bridge_inputs.py` | 二期题卷、回执校验与本地 Git / Diff 输入 |
+| [二期实施方案](docs/稳定性推演测试工作台二期实施方案.md) | 步进文件桥协议与无标签评估口径 |
+| [ai-test-workbench](skills/ai-test-workbench/SKILL.md) | 反重力关键字唤起与独立审查流程的仓内真源 |
 
 ## 在 Windows PowerShell 复现
 
@@ -63,6 +66,27 @@ $inputRun = "runs/fault_b2a_false_reject/run_result.json"
 
 B4 的 `strong_selfcheck` 为实际计算。`knowledge_archive`、`hotspot_files`、`antipatterns`、`metrics_json`、`cross_version`、`sqlite_synced` 均标为「前提未提供」。最终 `BLOCKED` 不单独作为高危阻断生效证明；核对目标规则、证据行、反证凭证与锁四后的有效等级。
 
-一期只检验这对公开样本的离线取证和人工复跑链路。简化替身对守卫条件顺序敏感，结果不能外推为真实模型质量。二期真实端点接入位置为 `pilot_runner.py` 的 `create_providers`，须单独授权。靶标原仓 `D:\android-gerrit-stability-review` 的源码及数据库只读；双实现和讨论原件只读留存于 `C:\Users\admin\Desktop\aioutput\agent讨论`。
+一期只检验公开双例的离线取证和人工复跑链路。简化替身对守卫条件顺序敏感，结果不能外推为真实模型质量。靶标原仓 `D:\android-gerrit-stability-review` 的源码及数据库只读，历史讨论原件留存于 `C:\Users\admin\Desktop\aioutput\agent讨论`。一期历史封板提交为 `aac594b7`，当前清单保留当时的全部 16 个 `evidence/phase1/` 证据原件。
 
 校验入选证据时按 [SHA256SUMS.txt](SHA256SUMS.txt) 所列相对路径读取原始文件字节。重新检出用于验签的副本时请关闭 Git 自动换行转换，例如克隆时使用 `git -c core.autocrlf=false clone`。再次运行会产生新的时间戳、调用耗时与下载路径，建议写入 `runs/`。
+
+## 二期实战与草稿复跑
+
+在反重力输入「使用 AI 测试能力，评估测试 D:\work\project 项目」，或只说「稳定性测试台」选择入口。仓内技能安装到 `C:/Users/admin/.gemini/config/skills/ai-test-workbench/SKILL.md`。模型由宿主调用，采用 Gemini 3.8 Flash 双独立子会话隔离（同厂商，非跨厂商异构）。运行汇总中的模型标识由宿主申报，真实调用可与宿主会话记录对照。
+
+沿用上面的 PowerShell 解释器和环境设置。每轮选一组输入参数与新的运行目录。
+
+```powershell
+$dir = Join-Path 'D:/agent-test-workbench/runs' ([guid]::NewGuid().ToString())
+$inputArgs = @('--git-repo', 'D:/work/project') # 工作区优先，干净时取 HEAD；可附 --commit HEAD~1..HEAD
+# $inputArgs = @('--diff-file', 'D:/cases/change.diff', '--source-root', 'D:/work/project')
+# $inputArgs = @('--scenario', 'public-all')
+# $inputArgs = @('--draft', 'D:/cases/exploration-draft.json')
+& $PY -X utf8 -B pilot_runner.py prepare --run-dir $dir @inputArgs
+# 宿主先按题卷收集 B2 回执。若 prepare 指示 finalize，可直接跳到最后一步。
+& $PY -X utf8 -B pilot_runner.py validate-b2 --run-dir $dir
+# 依 next_step 完成一次修复与重新校验，或交独立 B2A 子会话反证。
+& $PY -X utf8 -B pilot_runner.py finalize --run-dir $dir
+```
+
+本地项目和 Diff 使用无标签不变量，公开四例核对预设断言。复核页位于运行目录的 `report/review.html`。无标签草稿重新出卷时核对原输入摘要，一期离线草稿仍使用上文无子命令的 `--draft` 入口。
