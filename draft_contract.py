@@ -5,6 +5,7 @@ from jsonschema import Draft202012Validator
 
 def draft_template(meta, sample, diagnosis):
     return {
+        **{k: sample[k] for k in ("evaluation_mode", "diff_sha256", "diff_source", "input_spec") if k in sample},
         "schema_version": "hitl_regression_draft_v1", "draft_status": "draft_pending_promotion",
         "scenario_id": sample["scenario_id"], "sample_role": sample["sample_role"],
         "repo_path": sample["repo_path"], "source_sha256": sample["source_sha256"],

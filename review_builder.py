@@ -69,11 +69,12 @@ def _render_scenario_section(scenario: Dict[str, Any], idx: int) -> str:
     role = html.escape(str(scenario.get("sample_role", "")))
     repo_path = html.escape(str(scenario.get("repo_path", "")))
     sha = html.escape(str(scenario.get("source_sha256", "")))
-    expected = scenario.get("expected", {})
+    expected = scenario.get("expected") or {}
     stages = scenario.get("stages", {})
     assertions = scenario.get("assertions", [])
     assistant = scenario.get("assistant")
 
+    expectation = expected.get("business_expectation", "") if scenario.get("expected") is not None else "无预设金标（实战项目探索评估 · 待人工裁决）"
     b15 = stages.get("b1_5_triage", {})
     b2 = stages.get("b2_screening", {})
     b2a = stages.get("b2a_adversarial", {})
@@ -98,6 +99,14 @@ def _render_scenario_section(scenario: Dict[str, Any], idx: int) -> str:
         list(scenario.get("guard_lines", [])),
     )
 
+    source_panels = ""
+    if scenario.get("display_kind") == "Unified Diff" and scenario.get("sources"):
+        references = [ref for f in b2.get("raw_findings", []) + final.get("findings", [])
+                      for ref in f.get("evidence_refs", [])]
+        for path, content in scenario["sources"].items():
+            lines = [ref["line"] for ref in references if ref["file"] == path]
+            source_panels += (f"<details><summary>工作区源码 · {_text(path)}</summary>"
+                              f'<div class="code-box">{_render_source_lines(content, lines, [])}</div></details>')
     # 1. B1.5
     b15_entered = bool(b15.get("entered_b2", False))
     b15_html = (
@@ -156,6 +165,7 @@ def _render_scenario_section(scenario: Dict[str, Any], idx: int) -> str:
             f"反证返回等级 proof.final_grade=<b>{_text(p.get('final_grade'))}</b> · "
             f"锁四后 result_finding 有效等级=<b>{_text((p.get('result_finding') or {}).get('final_grade') or (p.get('result_finding') or {}).get('initial_grade') or '无')}</b> · "
             f"{html.escape(str(p.get('rationale', '')))}"
+            + (f"<pre>{_json_text(p['counter_dimensions'])}</pre>" if "counter_dimensions" in p else "")
             for p in proofs
         )
     elif b2a_triggered:
@@ -255,11 +265,12 @@ def _render_scenario_section(scenario: Dict[str, Any], idx: int) -> str:
         <div class="panel">
           <h3>上下文源码与事先预期</h3>
           <div class="expect-box">
-            <div><b>事先业务预期</b>：{html.escape(str(expected.get("business_expectation", "")))}</div>
+            <div><b>事先业务预期</b>：{_text(expectation)}</div>
             <div class="muted">预期命中：<code>{_text(expected.get("should_hit"))}</code> | 预期规则：<code>{html.escape(str(expected.get("expected_rule_id")))}</code> | 预期行号：<code>{html.escape(str(expected.get("expected_line")))}</code></div>
           </div>
           <p>{_text(scenario.get("inspected_files_source", ""))}<br><code>{_text(", ".join(scenario.get("inspected_files", [])))}</code></p>
-          <div class="code-box">{code_html}</div>
+          <div>{_text(scenario.get("display_kind", ""))}</div>
+          <div class="code-box">{code_html}</div>{source_panels}
         </div>
 
         <div class="panel">
@@ -340,7 +351,10 @@ def build_review_html(run_result: Dict[str, Any], output_path: Path) -> Path:
             notice += "：新评测且不自动带入原人工结论"
         replay_html = f"<div><b>草稿复跑</b><p>{_text(draft.get('evaluation'))} · {_text(notice)}</p><code>{_text(draft.get('draft_path'))}</code></div>"
 
+    step_run = meta.get("run_mode") == "antigravity_gemini_flash"
     replay_prefix = f'& "{sys.executable}" "{Path(__file__).with_name("pilot_runner.py").resolve()}" --draft '
+    if step_run or any(s.get("expected") is None for s in scenarios):
+        replay_prefix = replay_prefix.replace(" --draft ", " prepare --run-dir runs/draft-next --draft ")
     page_html = f"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -415,7 +429,7 @@ def build_review_html(run_result: Dict[str, Any], output_path: Path) -> Path:
   <div class="container">
     <h1>稳定性推演工作台 · 一页本地复核视图</h1>
     <div class="banner">
-      <b>离线边界声明：</b>{html.escape(str(meta.get("offline_stub_notice", "")))}
+      <b>运行边界：</b>{html.escape(str(meta.get("offline_stub_notice", "")))}
       <span class="pill {"pill-warn" if run_incomplete else ("pill-pass" if all_passed else "pill-fail")}" style="margin-left:8px;">
         整轮硬断言：{"证据不足 / 运行异常" if run_incomplete else ("全绿通过" if all_passed else "存在变红失败")}
       </span>
@@ -425,7 +439,7 @@ def build_review_html(run_result: Dict[str, Any], output_path: Path) -> Path:
       <div><b>原仓 Git Commit</b><br/><code>{html.escape(str(meta.get("origin_repo_git_commit", "")))}</code></div>
       <div><b>运行时间戳</b><br/><code>{html.escape(str(meta.get("timestamp", "")))}</code></div>
       <div><b>运行模式 / 故障开关</b><br/><code>{html.escape(str(meta.get("run_mode", "")))}</code> / <code>{html.escape(str(meta.get("fault_mode", "")))}</code></div>
-      <div><b>有效模型标识 (离线替身)</b><br/>
+      <div><b>有效模型标识</b><br/>
         B2：<code>{html.escape(str(models.get("primary", "")))}</code><br/>
         B2A：<code>{html.escape(str(models.get("adversary", "")))}</code>
       </div>

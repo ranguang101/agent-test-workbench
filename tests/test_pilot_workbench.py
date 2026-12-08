@@ -483,3 +483,345 @@ def test_expanded_assistant_wraps_long_paths(tmp_path):
                      [selector.strip() for selector in selectors.split(",")])
     assert re.search(r"min-width:\s*0\b", styles)
     assert re.search(r"overflow-wrap:\s*anywhere\b", styles)
+
+
+# Phase 2 host receipts are deterministic developer fixtures, never real model runs.
+def paper(folder, name):
+    return json.loads((folder / (name + ".json")).read_text(encoding="utf8"))
+
+
+def answer(folder, stage, rows):
+    payload = {
+        "model_identity": "fixture::flash",
+        "session_id": "fixture-" + stage,
+        "answers": rows,
+    }
+    (folder / (stage + "_response.json")).write_text(
+        json.dumps(payload), encoding="utf8"
+    )
+
+
+def bridge(folder, command, *args):
+    return pilot_runner.main([command, "--run-dir", str(folder), *map(str, args)])
+
+
+def make_bridge(
+    tmp_path, *, mounted=True, source="val x = TransitionEffect()", filename="Probe.kt"
+):
+    diff = pilot_runner.build_added_file_diff(filename, source)
+    path = tmp_path / "input.diff"
+    path.write_text(diff, encoding="utf8")
+    args = ["--diff-file", path]
+    if mounted:
+        (tmp_path / filename).write_text(source, encoding="utf8")
+        args += ["--source-root", tmp_path]
+    folder = tmp_path / "session"
+    assert bridge(folder, "prepare", *args) == 0
+    return folder, filename
+
+
+def finding_for(filename):
+    return {
+        "change_id": "blind",
+        "patchset": "1",
+        "rule_version": "v1",
+        "rule_id": "CR-1",
+        "evidence_refs": [
+            {
+                "id": "ref1",
+                "file": filename,
+                "line": 1,
+                "code_snippet": "val x = TransitionEffect()",
+            }
+        ],
+        "evidence_scope": "single_file",
+        "risk_type": "crash",
+        "summary": "test",
+        "evidence": "test",
+        "evidence_grade": "A",
+        "impact_level": "high",
+        "initial_grade": "high",
+        "review_status": "needs_review",
+    }
+
+
+def b2_answer(folder, filename, findings, inspected=True):
+    rows = [
+        {
+            "id": q["id"],
+            "duration_ms": 25,
+            "inspected_files": [filename] if inspected else [],
+            "safe_explanations": {},
+            "findings": findings,
+        }
+        for q in paper(folder, "b2_request")["questions"]
+    ]
+    answer(folder, "b2", rows)
+
+
+def counter_answer(folder, verdict):
+    from agent_bridge import DIMS
+
+    rows = [
+        {
+            "id": q["id"],
+            "duration_ms": 45,
+            "verdict": verdict,
+            "rationale": "checked guards",
+            "counter_dimensions": {key: "observed " + key for key in DIMS},
+            "final_grade": "low",
+            "adjustment_evidence_refs": ["ref1"],
+        }
+        for q in paper(folder, "b2a_request")["questions"]
+    ]
+    answer(folder, "b2a", rows)
+
+
+@pytest.mark.parametrize("verdict", ["CONFIRMED", "DOWNGRADED", "REJECTED"])
+def test_bridge_real_gates_with_fixture_receipts(tmp_path, verdict):
+    folder, filename = make_bridge(tmp_path)
+    assert bridge(folder, "finalize") == 2
+    b2_answer(folder, filename, [finding_for(filename)])
+    assert bridge(folder, "validate-b2") == 0
+    assert bridge(folder, "finalize") == 2
+    assert "expected" not in json.dumps(paper(folder, "b2a_request"))
+    counter_answer(folder, verdict)
+    assert bridge(folder, "finalize") == 0
+    (record,) = paper(folder / "report", "run_result")["scenarios"]
+    assert (
+        record["expected"] is None
+        and record["evaluation_mode"] == "unlabeled_exploration"
+    )
+    (proof,) = record["stages"]["b2a_adversarial"]["proofs"]
+    assert (
+        proof["verdict"] == verdict
+        and proof["counter_dimensions"]["api_behavior"] == "observed api_behavior"
+    )
+    if verdict == "REJECTED":
+        assert (
+            proof["result_finding"]["final_grade"] == "low"
+            and proof["result_finding"]["review_status"] == "needs_review"
+        )
+    assert record["stages"]["b2_screening"]["calls"][0]["duration_ms"] == 25
+
+
+def test_bridge_lock_one_and_no_source_cap(tmp_path):
+    folder, filename = make_bridge(tmp_path, mounted=False)
+    b2_answer(folder, filename, [finding_for(filename)], inspected=False)
+    assert bridge(folder, "validate-b2") == 0
+    counter_answer(folder, "CONFIRMED")
+    assert bridge(folder, "finalize") == 1
+    (record,) = paper(folder / "report", "run_result")["scenarios"]
+    b2 = record["stages"]["b2_screening"]
+    assert not b2["lock1_passed"] and record["inspected_files"] == []
+    assert b2["verified_findings"][0]["evidence_grade"] == "C"
+
+
+@pytest.mark.parametrize("inflate", [False, True])
+def test_one_repair_native_legitimacy_gate(tmp_path, inflate):
+    folder, filename = make_bridge(tmp_path)
+    finding = finding_for(filename)
+    finding.update(rule_id="XX-99", evidence_grade="C", initial_grade="low")
+    b2_answer(folder, filename, [finding])
+    assert bridge(folder, "validate-b2") == 0
+    (question,) = paper(folder, "b2_repair_request")["questions"]
+    repaired = dict(finding, rule_id="CR-1")
+    if inflate:
+        repaired.update(initial_grade="high", evidence_grade="A")
+    answer(
+        folder,
+        "b2_repair",
+        [{"id": question["id"], "duration_ms": 3, "finding": repaired}],
+    )
+    assert bridge(folder, "validate-b2") == 0
+    if inflate:
+        assert not (folder / "b2a_request.json").exists()
+        assert bridge(folder, "finalize") == 1
+    else:
+        counter_answer(folder, "CONFIRMED")
+        assert bridge(folder, "finalize") == 0
+
+
+def test_document_skip_without_responses(tmp_path):
+    folder, _ = make_bridge(tmp_path, filename="notes.md")
+    assert not paper(folder, "b2_request")["questions"]
+    assert bridge(folder, "finalize") == 0
+
+
+def test_public_all_and_sealed_draft(tmp_path):
+    from draft_contract import validate_draft
+
+    code, result = pilot_runner.run_pilot(
+        pilot_runner.DEFAULT_REPO_ROOT, tmp_path / "public", scenario="public-all"
+    )
+    assert code == 0 and len(result["scenarios"]) == 4
+    folder = tmp_path / "paper"
+    assert bridge(folder, "prepare", "--scenario", "public-all") == 0
+    payload = paper(folder, "b2_request")
+    text = json.dumps(payload)
+    assert "expected" not in text and all(
+        s["scenario_id"] not in text for s in result["scenarios"]
+    )
+    draft = PILOT_DIR / "evidence/phase1/browser_draft_replay/downloaded_draft.json"
+    validate_draft(json.loads(draft.read_text(encoding="utf8")))
+    assert (
+        pilot_runner.main(
+            ["--draft", str(draft), "--output-dir", str(tmp_path / "legacy")]
+        )
+        == 1
+    )
+
+
+def test_chunked_git_inputs_and_default_selection(tmp_path):
+    import subprocess
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "-C", str(repo), *args], text=True
+        ).strip()
+
+    git("init")
+    (repo / "base.kt").write_text("val a=1\n", encoding="utf8")
+    git("add", ".")
+    git(
+        "-c",
+        "user.name=fixture",
+        "-c",
+        "user.email=fixture@localhost",
+        "commit",
+        "-m",
+        "base",
+    )
+    for label, args in [("explicit", ["--commit", "HEAD"]), ("clean", [])]:
+        folder = tmp_path / label
+        assert bridge(folder, "prepare", "--git-repo", repo, *args) == 0
+        assert paper(folder, "session")["scenarios"][0][
+            "diff_source"
+        ] == "git_commit:" + git("rev-parse", "HEAD")
+    (repo / "base.kt").write_text("val b=2\n", encoding="utf8")
+    git("add", "base.kt")
+    with (repo / "base.kt").open("a", encoding="utf8") as stream:
+        stream.write("val c=3\n")
+    for i in range(7):
+        (repo / f"extra{i}.kt").write_text("val x=1\n", encoding="utf8")
+    for label, args in [("dirty", []), ("work", ["--worktree"])]:
+        folder = tmp_path / label
+        assert bridge(folder, "prepare", "--git-repo", repo, *args) == 0
+        (item,) = paper(folder, "session")["scenarios"]
+        assert item["diff_source"] == "git_worktree"
+        assert all(x in item["diff_text"] for x in ("val b=2", "val c=3", "extra6.kt"))
+        questions = paper(folder, "b2_request")["questions"]
+        assert len(questions) > 1
+        answer(
+            folder,
+            "b2",
+            [
+                {
+                    "id": q["id"],
+                    "duration_ms": 1,
+                    "inspected_files": list(item["sources"]),
+                    "findings": [],
+                }
+                for q in questions
+            ],
+        )
+        assert bridge(folder, "validate-b2") == bridge(folder, "finalize") == 0
+
+
+def test_unlabeled_edge_download_and_prepare_replay(tmp_path):
+    import subprocess
+    from draft_contract import validate_draft
+
+    folder, filename = make_bridge(tmp_path)
+    b2_answer(folder, filename, [])
+    assert bridge(folder, "finalize", "--output-dir", tmp_path / "source") == 0
+    subprocess.run(
+        ["node", str(PILOT_DIR / "tests/edge_review.mjs"), str(tmp_path)],
+        check=True,
+        timeout=60,
+    )
+    observation = paper(tmp_path, "edge-observation")
+    draft = Path(observation["download"])
+    data = json.loads(draft.read_text(encoding="utf8"))
+    assert data["expected"] is None
+    validate_draft(data)
+    assert bridge(tmp_path / "replay", "prepare", "--draft", draft) == 0
+    assert pilot_runner.main(["--draft", str(draft)]) == 2
+    data["diff_sha256"] = "0" * 64
+    draft.write_text(json.dumps(data), encoding="utf8")
+    assert bridge(tmp_path / "tampered", "prepare", "--draft", draft) == 2
+
+
+def test_bridge_repairs_cross_field_formula(tmp_path):
+    folder, filename = make_bridge(tmp_path)
+    correct = finding_for(filename)
+    b2_answer(folder, filename, [dict(correct, initial_grade="low")])
+    assert bridge(folder, "validate-b2") == 0
+    (question,) = paper(folder, "b2_repair_request")["questions"]
+    assert "L1" in str(question["messages"])
+    answer(
+        folder,
+        "b2_repair",
+        [{"id": question["id"], "duration_ms": 2, "finding": correct}],
+    )
+    assert bridge(folder, "validate-b2") == 0
+    counter_answer(folder, "CONFIRMED")
+    assert bridge(folder, "finalize") == 0
+
+
+def test_bridge_rejects_bad_receipts_and_same_session(tmp_path):
+    folder, filename = make_bridge(tmp_path)
+    (folder / "b2_response.json").write_text("{", encoding="utf8")
+    assert bridge(folder, "validate-b2") == 2
+    b2_answer(folder, filename, [finding_for(filename)])
+    assert bridge(folder, "validate-b2") == 0
+    counter_answer(folder, "CONFIRMED")
+    payload = paper(folder, "b2a_response")
+    payload["session_id"] = "fixture-b2"
+    (folder / "b2a_response.json").write_text(json.dumps(payload), encoding="utf8")
+    assert bridge(folder, "finalize") == 2
+    payload["session_id"] = "fixture-b2a"
+    del payload["answers"][0]["counter_dimensions"]["precondition"]
+    (folder / "b2a_response.json").write_text(json.dumps(payload), encoding="utf8")
+    assert bridge(folder, "finalize") == 2
+
+
+def test_bridge_rejects_empty_and_illegal_sources(tmp_path):
+    path = tmp_path / "empty.diff"
+    path.touch()
+    assert bridge(tmp_path / "empty", "prepare", "--diff-file", path) == 2
+    assert (
+        bridge(tmp_path / "missing", "prepare", "--diff-file", tmp_path / "absent") == 2
+    )
+    assert bridge(tmp_path / "not_git", "prepare", "--git-repo", tmp_path) == 2
+    assert bridge(tmp_path / "conflict", "prepare", "--commit", "HEAD") == 2
+
+
+def test_unlabeled_direct_offline_and_cli_draft(tmp_path):
+    folder, filename = make_bridge(tmp_path)
+    out = tmp_path / "offline"
+    assert (
+        pilot_runner.main(
+            ["--diff-file", str(tmp_path / "input.diff"), "--output-dir", str(out)]
+        )
+        == 0
+    )
+    result = paper(out, "run_result")
+    (record,) = result["scenarios"]
+    assert (
+        record["expected"] is None
+        and record["evaluation_mode"] == "unlabeled_exploration"
+    )
+    target = tmp_path / "cli.json"
+    draft = test_assistant.create_regression_draft(
+        result, record["scenario_id"], "证据不足", "请复核变更路径", target
+    )
+    assert draft["expected"] is None and draft["diff_sha256"] == record["diff_sha256"]
+    assert bridge(tmp_path / "new", "prepare", "--draft", target) == 0
+    (tmp_path / "input.diff").write_text(
+        pilot_runner.build_added_file_diff(filename, "val changed=2"), encoding="utf8"
+    )
+    assert bridge(tmp_path / "changed", "prepare", "--draft", target) == 2

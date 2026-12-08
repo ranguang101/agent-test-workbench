@@ -49,6 +49,9 @@ def generate_pre_run_hints(sample: Dict[str, Any]) -> List[str]:
     """
     source_code = str(sample.get("source_code", ""))
     repo_path = str(sample.get("repo_path", ""))
+    if "expected" in sample and sample["expected"] is None:
+        return [f"核对变更范围与模型申报的已审文件：{repo_path}。",
+                "逐项核对风险行、B2.5 证据门和独立反证；未知变更由人工判定。"]
     hints: List[str] = []
 
     if "soloSharedTransition = null" in source_code and "TransitionEffect(" in source_code:
@@ -86,6 +89,12 @@ def diagnose_run_record(record: Dict[str, Any]) -> Dict[str, Any]:
     assertions = record.get("assertions", [])
     failed_assertions = [a for a in assertions if not a.get("passed", False) or a.get("status") == "insufficient"]
     expected = record.get("expected", {})
+    if expected is None:
+        failed = [a for a in assertions if not a.get("passed")]
+        return {"first_divergence_stage": (next((k for k,v in record.get("stage_events",{}).items() if v.get("state")=="error"), "证据不足")
+                                          if record.get("evidence_error") else (failed[0]["name"] if failed else "无偏离")),
+                "one_line_summary": record.get("evidence_error") or ("流水线不变量失败" if failed else "无标签探索：流水线不变量通过，风险结论待人工核对"),
+                "suggested_action": "请核对源码、候选与反证后填写人工裁决。","failed_assertion_ids":[a["id"] for a in failed]}
     should_hit = bool(expected.get("should_hit", False))
 
     b15 = stages.get("b1_5_triage", {})
@@ -193,8 +202,10 @@ def create_regression_draft(
         "human_verdict": verdict,
         "human_reason": clean_reason,
         "replay_command": (
-            f'"{DEFAULT_REPO_ROOT / ".venv" / "Scripts" / "python.exe"}" '
-            f'"{Path(__file__).resolve().parent / "pilot_runner.py"}" --draft "{output_path}"'
+            f'& "{DEFAULT_REPO_ROOT / ".venv" / "Scripts" / "python.exe"}" '
+            f'"{Path(__file__).resolve().parent / "pilot_runner.py"}" '
+            + ("prepare --run-dir runs/draft-next " if target.get("expected") is None or meta.get("run_mode") == "antigravity_gemini_flash" else "")
+            + f'--draft "{output_path}"'
         ),
     }
     validate_draft(draft)

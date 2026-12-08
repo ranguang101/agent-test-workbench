@@ -45,7 +45,10 @@
       ]
     },
     "expected": {
-      "type": "object",
+      "type": [
+        "object",
+        "null"
+      ],
       "required": [
         "should_hit",
         "expected_rule_id",
@@ -97,6 +100,22 @@
       "items": {
         "type": "string"
       }
+    },
+    "evaluation_mode": {
+      "enum": [
+        "labeled_regression",
+        "unlabeled_exploration"
+      ]
+    },
+    "diff_sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "diff_source": {
+      "type": "string"
+    },
+    "input_spec": {
+      "type": "object"
     }
   },
   "required": [
@@ -117,5 +136,29 @@
     "first_divergence_stage",
     "failed_assertion_ids"
   ],
-  "additionalProperties": false
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "expected": {
+            "type": "null"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "diff_sha256",
+          "input_spec",
+          "diff_source",
+          "evaluation_mode"
+        ],
+        "properties": {
+          "evaluation_mode": {
+            "const": "unlabeled_exploration"
+          }
+        }
+      }
+    }
+  ]
 }

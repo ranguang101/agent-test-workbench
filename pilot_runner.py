@@ -82,7 +82,7 @@ def get_origin_repo_git_commit(repo_root: Path) -> str:
         return "UNKNOWN"
 
 
-def load_pilot_samples(repo_root: Path) -> List[Dict[str, Any]]:
+def load_pilot_samples(repo_root: Path, include_all=False) -> List[Dict[str, Any]]:
     """从原仓公开 manifest 只读加载 VARIANT-POS + GUARDED-NEG 样本对并校验 SHA-256"""
     manifest_path = (
         repo_root
@@ -101,7 +101,7 @@ def load_pilot_samples(repo_root: Path) -> List[Dict[str, Any]]:
 
     for item in manifest.get("samples", []):
         sid = item.get("sample_id")
-        if sid not in TARGET_SAMPLE_IDS:
+        if not include_all and sid not in TARGET_SAMPLE_IDS:
             continue
         src_path = base_dir / item["source_file"]
         raw_bytes = src_path.read_bytes()
@@ -137,7 +137,7 @@ def load_pilot_samples(repo_root: Path) -> List[Dict[str, Any]]:
     missing = [sid for sid in TARGET_SAMPLE_IDS if sid not in by_id]
     if missing:
         raise ValueError(f"manifest 中缺少目标试点样本: {missing}")
-    return [by_id[sid] for sid in TARGET_SAMPLE_IDS]
+    return list(by_id.values()) if include_all else [by_id[sid] for sid in TARGET_SAMPLE_IDS]
 
 
 def build_added_file_diff(repo_path: str, source_text: str) -> str:
@@ -194,7 +194,7 @@ def _analyze_nullable_transition_guard(diff_text: str) -> Dict[str, Any]:
         stripped = code.strip()
         if "soloSharedTransition = null" in stripped or "sharedElementTransition = null" in stripped:
             has_nullable_assignment = True
-        if sink_line is None and "TransitionEffect(" in stripped:
+        if sink_line is None and re.search(r"=\s*TransitionEffect\s*\(", stripped):
             sink_line = ln
             sink_text = stripped
 
@@ -212,7 +212,8 @@ def _analyze_nullable_transition_guard(diff_text: str) -> Dict[str, Any]:
         r"if\s*\(.*?\.none\s*\{.*?it\.transition\s*!=\s*null.*?\}.*?soloSharedTransition\s*==\s*null.*?\)\s*\{.*?return\b",
         re.DOTALL,
     )
-    has_guard = bool(guard_pattern.search(pre_sink_text))
+    has_guard = bool(guard_pattern.search(pre_sink_text) or re.search(
+        r"if\s*\(\s*sharedElementTransition\s*==\s*null\s*&&\s*filteredInfos\.all\s*\{\s*it\.transition\s*==\s*null\s*\}\s*\)\s*\{(?:\s|//[^\n]*\n)*return\b", pre_sink_text))
     return {
         "file_path": file_path,
         "sink_line": sink_line,
@@ -406,7 +407,7 @@ class StageObserver:
         event = self.events[name] = {"state": "started"}
         try:
             outcome = self.stage.execute(ctx, env, options)
-            if name == "B1_INGESTION":
+            if name == "B1_INGESTION" and not options.context.get("file_backed"):
                 options.context["inspected_files"][:] = ctx.changed_files
             field = STAGE_FIELDS.get(name)
             if field:
@@ -571,23 +572,27 @@ def execute_single_sample(
     sample: Dict[str, Any],
     fault: str,
     with_assistant: bool,
+    providers=None, context=None,
 ) -> Dict[str, Any]:
     """在隔离临时源码目录中运行单个样本并收集 4 段客观证据"""
-    diff_text = build_added_file_diff(sample["repo_path"], sample["source_code"])
+    diff_text = sample.get("diff_text") or build_added_file_diff(sample["repo_path"], sample["source_code"])
     diff_provider = SyntheticDiffProvider()
     diff_provider.add_diff(
         sample["synthetic_change_id"], sample["synthetic_patchset"], diff_text
     )
 
-    primary_stub, adversary_stub = create_providers(fault=fault)
+    primary_stub, adversary_stub = providers or create_providers(fault=fault)
 
     with tempfile.TemporaryDirectory(prefix="hitl_pilot_src_") as tmp_dir:
         tmp_root = Path(tmp_dir)
-        target_src = tmp_root / sample["repo_path"]
-        target_src.parent.mkdir(parents=True, exist_ok=True)
-        target_src.write_text(sample["source_code"], encoding="utf-8")
-
-        inspector = LocalSourceInspector(source_root=tmp_root)
+        if sample["expected"] is not None:
+            target_src = tmp_root / sample["repo_path"]
+            target_src.parent.mkdir(parents=True, exist_ok=True)
+            target_src.write_text(sample["source_code"], encoding="utf-8")
+            inspector = LocalSourceInspector(source_root=tmp_root)
+        else:
+            root = sample.get("source_root")
+            inspector = LocalSourceInspector(source_root=Path(root)) if root else None
         orchestrator = StabilityPipelineOrchestrator(
             diff_provider=diff_provider,
             primary_llm=primary_stub,
@@ -596,13 +601,14 @@ def execute_single_sample(
         )
 
         events, snapshots = {}, {}
-        inspected_files = []
+        context = context if context is not None else {"inspected_files": []}
+        inspected_files = context["inspected_files"]
         orchestrator.stages = [StageObserver(stage, events, snapshots) for stage in orchestrator.stages]
         error = None
         try:
             report = orchestrator.run(change_id=sample["synthetic_change_id"],
                                       patchset=sample["synthetic_patchset"],
-                                      context={"inspected_files": inspected_files})
+                                      context=context)
         except Exception as exc:
             error = f"{type(exc).__name__}: {exc}"
             report = None
@@ -618,7 +624,7 @@ def execute_single_sample(
 
     # B2
     b2_obj = snapshots.get("b2")
-    exp = sample["expected"]
+    exp = sample["expected"] or {}
     exp_rule = exp.get("expected_rule_id")
     exp_line = exp.get("expected_line")
     verified_list = [_serialize_finding(f) for f in b2_obj.verified_findings] if b2_obj else []
@@ -635,7 +641,7 @@ def execute_single_sample(
             for ref in finding["evidence_refs"]
         )
 
-    raw_targets = [f for f in raw_list if matches(f)]
+    raw_targets = [f for f in raw_list if matches(f)] if sample["expected"] is not None else []
     hit_target = bool(exp.get("should_hit") and exp_rule and exp_line and any(map(matches, verified_list)))
 
     missed_stage: Optional[str] = None
@@ -749,9 +755,10 @@ def execute_single_sample(
         "diff_text": diff_text,
         "highlight_lines": sample["highlight_lines"],
         "guard_lines": sample["guard_lines"],
-        "expected": exp,
+        "expected": sample["expected"],
+        "evaluation_mode": "labeled_regression" if sample["expected"] is not None else "unlabeled_exploration",
         "inspected_files": inspected_files,
-        "inspected_files_source": "受控运行实际处理的 Diff 路径（不冒充真实模型已审读）",
+        "inspected_files_source": "B2 子智能体实际申报（经锁一核验）" if providers else "受控运行实际处理的 Diff 路径（不冒充真实模型已审读）",
         "stage_events": events,
         "evidence_error": error or (f"证据不足: {missing + call_errors}" if insufficient else None),
         "effective_models": {
@@ -767,7 +774,23 @@ def execute_single_sample(
             "final_report": final_info,
         },
     }
-    record["assertions"] = evaluate_assertions(record)
+    if not providers and sample["expected"] is None and b2_obj:
+        from core.locks import UnskippableB2ALock
+        for proof, finding in zip(b2a_info["proofs"], b2_obj.verified_findings):
+            proof["is_unskippable"] = UnskippableB2ALock.evaluate(finding).is_unskippable
+    if providers:
+        from agent_bridge import annotate
+        annotate(record, sample, primary_stub, adversary_stub)
+    if sample["expected"] is None:
+        from agent_bridge import invariant_assertions, annotate_source
+        annotate_source(record, sample)
+        record["assertions"] = invariant_assertions(record)
+    else:
+        record["assertions"] = evaluate_assertions(record)
+        if providers and b2_obj:
+            record["assertions"].append({"id":"B2_contract_locks", "name":"初筛申报与契约",
+                "passed":bool(b2_info["lock1_passed"] and b2_info["lock3_passed"] and not b2_info["parse_errors_count"]),
+                "detail":"依据 B2 子智能体申报、锁一、锁三与契约错误数"})
 
     if with_assistant:
         record["assistant"] = {
@@ -795,9 +818,10 @@ def run_pilot(
     fault: str = "none",
     with_assistant: bool = True,
     draft_info: Optional[Dict[str, Any]] = None,
+    input_samples=None,
 ) -> Tuple[int, Dict[str, Any]]:
-    samples = load_pilot_samples(repo_root)
-    if scenario != "all":
+    samples = input_samples if input_samples is not None else load_pilot_samples(repo_root, include_all=scenario != "all")
+    if scenario not in ("all", "public-all"):
         suffix = scenario.upper()
         filtered = [s for s in samples if s["scenario_id"] == scenario or s["scenario_id"].endswith(suffix)]
         if not filtered:
@@ -855,10 +879,21 @@ def run_pilot(
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] in {"prepare", "validate-b2", "finalize"}:
+        from agent_bridge import main as bridge_main
+        return bridge_main(argv)
     parser = argparse.ArgumentParser(description="稳定性推演人在回路测试工作台 Runner")
     parser.add_argument("--repo-root", type=Path, default=DEFAULT_REPO_ROOT)
     parser.add_argument("--output-dir", type=Path, default=None)
-    parser.add_argument("--scenario", default="all", help="all | VARIANT-POS | GUARDED-NEG 或完整 sample_id")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--diff-file")
+    source.add_argument("--git-repo")
+    parser.add_argument("--source-root")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--commit")
+    selection.add_argument("--worktree", action="store_true")
+    source.add_argument("--scenario", default="all", help="all | VARIANT-POS | GUARDED-NEG 或完整 sample_id")
     parser.add_argument("--mode", "--provider-mode", default="offline")
     parser.add_argument("--fault", default="none", choices=list(VALID_FAULTS))
     parser.add_argument("--draft", type=Path, default=None, help="从回归草稿 JSON 复跑")
@@ -881,7 +916,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         try:
             draft_data = json.loads(args.draft.read_text(encoding="utf-8"))
             from draft_contract import validate_replay
-            draft_info = validate_replay(draft_data, load_pilot_samples(args.repo_root))
+            if draft_data.get("expected") is None:
+                raise ValueError("无标签草稿请使用 prepare --draft")
+            draft_info = validate_replay(draft_data, load_pilot_samples(args.repo_root, include_all=True))
             draft_info["draft_path"] = str(args.draft)
             scenario = draft_data["scenario_id"]
             fault = draft_data["fault_mode"]
@@ -896,7 +933,15 @@ def main(argv: Optional[List[str]] = None) -> int:
         out_dir = PILOT_DIR / "runs" / f"{stamp}_{tag}"
 
     try:
+        input_samples = None
+        if args.git_repo or args.diff_file or args.commit or args.worktree or args.source_root:
+            from bridge_inputs import samples, repository_output_guard
+            if args.draft:
+                raise ValueError("输入源与 --draft 互斥")
+            input_samples = samples(args)
+            repository_output_guard(out_dir, input_samples)
         exit_code, result = run_pilot(
+            input_samples=input_samples,
             repo_root=args.repo_root,
             output_dir=out_dir,
             scenario=scenario,
